@@ -17,7 +17,14 @@ from avatar import (
     has_interview_expired,
     switch_to_text_fallback,
 )
-from auth import AuthError, authenticate, create_account, initialize_auth_db
+from auth import (
+    AuthError,
+    authenticate,
+    create_account,
+    initialize_auth_db,
+    request_password_reset,
+    reset_password,
+)
 from interview import evaluate_interview, generate_questions
 from report import show_results_page
 from utils import (
@@ -44,36 +51,42 @@ st.set_page_config(
 initialize_state()
 initialize_auth_db()
 
-PRIVACY_NOTICE = """
-### What the app stores
-Account creation stores your email address and a salted password hash in the
-app's local `accounts.db` file. It does not store your password in readable form.
-Interview details are kept in the current Streamlit session and are not saved to
-the account database. The original uploaded PDF is not saved to disk by the app.
-
-### What is sent to service providers
-For resume analysis and scoring, the app sends extracted resume text, the role,
-questions, and your answers to Groq. If you opt into live video, Beyond Presence
-also receives your role, resume summary, and question plan, and processes the
-live audio/video and conversation transcript. Do not submit confidential information you do not want processed
-by these services. Their own privacy policies govern their handling and
-retention of data.
-
-### Your choices
-You may use Try Demo without an account. You can choose text instead of video;
-camera and microphone processing is only used in video mode after consent.
-Account information remains in the local database until its owner removes it.
-Interview details stay in the active app session rather than the account
-database. Provider retention is controlled by the providers' policies.
-"""
-
-
 def _get_beyond_presence_api_key():
+    for secret_name in ("BEY_API_KEY", "BEYOND_PRESENCE_API_KEY"):
+        try:
+            api_key = st.secrets[secret_name]
+        except (KeyError, StreamlitSecretNotFoundError):
+            continue
+        if isinstance(api_key, str) and api_key.strip():
+            return api_key.strip()
+    return ""
+
+
+def _get_password_reset_email_settings():
     try:
-        api_key = st.secrets["BEY_API_KEY"]
-        return api_key.strip() if isinstance(api_key, str) else ""
+        username = st.secrets["SMTP_USERNAME"]
+        settings = {
+            "host": st.secrets["SMTP_HOST"],
+            "port": st.secrets["SMTP_PORT"],
+            "username": username,
+            "password": st.secrets["SMTP_PASSWORD"],
+        }
     except (KeyError, StreamlitSecretNotFoundError):
-        return ""
+        return None
+
+    try:
+        settings["sender"] = st.secrets["SMTP_SENDER"]
+    except (KeyError, StreamlitSecretNotFoundError):
+        settings["sender"] = username
+    try:
+        settings["use_tls"] = st.secrets["SMTP_USE_TLS"]
+    except (KeyError, StreamlitSecretNotFoundError):
+        settings["use_tls"] = True
+    try:
+        settings["use_ssl"] = st.secrets["SMTP_USE_SSL"]
+    except (KeyError, StreamlitSecretNotFoundError):
+        settings["use_ssl"] = False
+    return settings
 
 
 def _announce_text_restart():
@@ -95,6 +108,19 @@ def _continue_in_text_after_video(fallback=True, video_was_started=True):
             f"Let’s begin in text, {st.session_state.candidate_name}.\n\n"
             f"**Question 1:** {st.session_state.questions[0]['question_text']}",
         )
+
+
+def _connect_live_avatar():
+    api_key = _get_beyond_presence_api_key()
+    if not api_key:
+        return None, "not_configured"
+    return begin_interview_avatar(
+        api_key,
+        st.session_state.candidate_name,
+        st.session_state.target_role,
+        st.session_state.resume_summary,
+        st.session_state.questions,
+    )
 
 
 def _refresh_video_transcript():
@@ -520,7 +546,7 @@ def add_design_styles():
         .landing-section { padding: 4rem 0; border-top: 1px solid var(--line); }
         .st-key-feature-highlights, .st-key-problem-section, .st-key-how-section,
         .st-key-features-section, .st-key-why-section,
-        .st-key-final-cta-section, .st-key-faq-section, .st-key-legal-section {
+        .st-key-final-cta-section, .st-key-faq-section {
             padding: 3.5rem 0;
             border-top: 1px solid var(--line);
         }
@@ -708,14 +734,14 @@ def _open_dashboard():
     st.rerun()
 
 
-def _open_signup_or_dashboard():
+def _open_login_or_dashboard():
     if (
         st.session_state.get("auth_mode") == "account"
         and st.session_state.get("authenticated_email")
     ):
         st.session_state.app_page = "dashboard"
     else:
-        st.session_state.app_page = "signup"
+        st.session_state.app_page = "login"
     st.rerun()
 
 
@@ -778,23 +804,18 @@ def _render_auth_header():
 
 def _render_auth_page(signup=False):
     _render_auth_header()
+    if st.session_state.pop("password_reset_complete", False):
+        st.success("Your password has been changed. You can log in now.")
     with st.container(key="auth-card"):
         if signup:
             st.markdown('<p class="section-kicker">CREATE YOUR ACCOUNT</p>', unsafe_allow_html=True)
             st.markdown("## Create your free account")
-            st.markdown(
-                "Use an email and password to begin. Your password is stored as a "
-                "secure hash, never as readable text."
-            )
         else:
             st.markdown('<p class="section-kicker">WELCOME BACK</p>', unsafe_allow_html=True)
             st.markdown("## Log in to continue")
             st.markdown(
                 "Enter the email address and password you used to create your account."
             )
-
-        with st.expander("Read the Privacy Notice"):
-            st.markdown(PRIVACY_NOTICE)
 
         form_name = "signup_form" if signup else "login_form"
         with st.form(form_name):
@@ -812,12 +833,6 @@ def _render_auth_page(signup=False):
                     type="password",
                     max_chars=1024,
                 )
-                privacy_acknowledged = st.checkbox(
-                    "I have read the Privacy Notice and understand how my information is used.",
-                    key="signup_privacy_acknowledged",
-                )
-            else:
-                privacy_acknowledged = True
             submitted = st.form_submit_button(
                 "Create account" if signup else "Log in",
                 type="primary",
@@ -827,8 +842,6 @@ def _render_auth_page(signup=False):
         if submitted:
             if signup and password != confirm_password:
                 st.error("Those passwords do not match.")
-            elif signup and not privacy_acknowledged:
-                st.error("Please review and acknowledge the Privacy Notice.")
             else:
                 try:
                     if signup:
@@ -864,15 +877,106 @@ def _render_auth_page(signup=False):
                 st.session_state.app_page = "login"
                 st.rerun()
         else:
-            st.markdown("New here? Create a free account.")
+            st.markdown("New here?")
             if st.button(
-                "Start free practice →",
+                "Create account",
                 key="login_to_signup",
                 type="primary",
                 use_container_width=True,
             ):
                 st.session_state.app_page = "signup"
                 st.rerun()
+            if st.button("Forgot password?", key="login_forgot_password"):
+                st.session_state.password_reset_email = ""
+                st.session_state.password_reset_requested = False
+                st.session_state.app_page = "forgot_password"
+                st.rerun()
+
+
+def _render_password_reset_page():
+    _render_auth_header()
+    with st.container(key="auth-card"):
+        st.markdown('<p class="section-kicker">ACCOUNT RECOVERY</p>', unsafe_allow_html=True)
+        st.markdown("## Reset your password")
+        email = st.session_state.get("password_reset_email", "")
+
+        if email:
+            if st.session_state.pop("password_reset_requested", False):
+                st.info(
+                    "If an account exists and email delivery is working, a "
+                    "reset code will be sent. Check your spam folder; if no "
+                    "code arrives, contact the app owner."
+                )
+            st.write(
+                "Enter the 6-digit code sent to your email and choose a new "
+                "password. The code expires after 10 minutes."
+            )
+            with st.form("password_reset_complete_form"):
+                code = st.text_input("Email code", max_chars=6)
+                new_password = st.text_input(
+                    "New password",
+                    type="password",
+                    max_chars=1024,
+                    help="Use at least 12 characters.",
+                )
+                confirm_password = st.text_input(
+                    "Confirm new password",
+                    type="password",
+                    max_chars=1024,
+                )
+                submitted = st.form_submit_button(
+                    "Change password",
+                    type="primary",
+                    use_container_width=True,
+                )
+            if submitted:
+                if new_password != confirm_password:
+                    st.error("Those passwords do not match.")
+                else:
+                    try:
+                        if reset_password(email, code, new_password):
+                            st.session_state.password_reset_email = ""
+                            st.session_state.password_reset_requested = False
+                            st.session_state.password_reset_complete = True
+                            st.session_state.app_page = "login"
+                            st.rerun()
+                        st.error("That code is invalid or expired. Request a new code.")
+                    except AuthError as exc:
+                        st.error(str(exc))
+            if st.button("Request another code", key="request_another_reset_code"):
+                st.session_state.password_reset_email = ""
+                st.session_state.password_reset_requested = False
+                st.rerun()
+        else:
+            st.write(
+                "Enter your account email. If an account exists, we’ll send a "
+                "reset code. Check your spam folder too."
+            )
+            with st.form("password_reset_request_form"):
+                email = st.text_input("Email address", max_chars=254)
+                submitted = st.form_submit_button(
+                    "Send reset code",
+                    type="primary",
+                    use_container_width=True,
+                )
+            if submitted:
+                try:
+                    request_password_reset(
+                        email,
+                        _get_password_reset_email_settings(),
+                    )
+                except AuthError as exc:
+                    st.error(str(exc))
+                else:
+                    st.session_state.password_reset_email = email.strip().casefold()
+                    st.session_state.password_reset_requested = True
+                    st.rerun()
+
+        if st.button("Back to log in", key="password_reset_to_login"):
+            st.session_state.password_reset_email = ""
+            st.session_state.password_reset_requested = False
+            st.session_state.app_page = "login"
+            st.rerun()
 
 
 def _render_dashboard_header():
@@ -927,7 +1031,7 @@ def _render_landing_page():
                     key="hero_start",
                     use_container_width=True,
                 ):
-                    _open_signup_or_dashboard()
+                    _open_login_or_dashboard()
             with second:
                 if st.button(
                     "Try Demo →",
@@ -1081,7 +1185,7 @@ def _render_landing_page():
                 key="final_cta_demo",
                 use_container_width=True,
             ):
-                _open_signup_or_dashboard()
+                _open_login_or_dashboard()
 
     with st.container(key="faq-section"):
         st.markdown('<div id="faq"></div>', unsafe_allow_html=True)
@@ -1092,30 +1196,14 @@ def _render_landing_page():
         )
         with st.expander("Do I need an account to try the interview?"):
             st.write("No. Choose **Try Demo — no account needed** to open the interview flow without registering.")
-        with st.expander("What happens to my resume?"):
-            st.write("The app extracts resume text for AI analysis. The original PDF is not saved to disk. Resume text is sent to Groq for the interview preparation and report.")
         with st.expander("Can I choose how I practise?"):
             st.write("Yes. After resume analysis, choose a text interview or a video interview. Video requires camera/microphone permission and Beyond Presence.")
         with st.expander("Does the score make a hiring decision?"):
             st.write("No. Scores and suggestions are AI-generated practice feedback. They are not a hiring decision, employment prediction, or guarantee of a job.")
-        with st.expander("Is my interview saved to my account?"):
-            st.write("No. Interview details stay in the active app session and are not saved in the account database. Groq and, for video sessions, Beyond Presence process the information needed to provide the service.")
-    with st.container(key="legal-section"):
-        st.markdown(
-            '<p class="section-kicker">Your information</p>'
-            '<h2 class="section-title">Privacy, in plain language.</h2>'
-            '<p class="section-copy">See what information the app stores and which '
-            'services process it during practice.</p>',
-            unsafe_allow_html=True,
-        )
-        st.markdown('<div id="privacy-notice"></div>', unsafe_allow_html=True)
-        with st.expander("Privacy Notice"):
-            st.markdown(PRIVACY_NOTICE)
     st.markdown(
         '<footer class="landing-footer"><span><strong>AI Interviewer</strong>'
         ' &nbsp;·&nbsp; Practise with purpose.</span>'
         '<span><a href="#home">Back to top</a>'
-        '&nbsp; · &nbsp; <a href="#privacy-notice">Privacy Notice</a>'
         '&nbsp; · &nbsp; For interview preparation only</span></footer>',
         unsafe_allow_html=True,
     )
@@ -1134,6 +1222,9 @@ elif st.session_state.app_page == "login":
     st.stop()
 elif st.session_state.app_page == "signup":
     _render_auth_page(signup=True)
+    st.stop()
+elif st.session_state.app_page == "forgot_password":
+    _render_password_reset_page()
     st.stop()
 elif st.session_state.app_page == "dashboard":
     if st.session_state.auth_mode != "demo" and not st.session_state.authenticated_email:
@@ -1311,8 +1402,8 @@ elif st.session_state.stage == "resume":
 elif st.session_state.stage == "mode":
     st.subheader("Choose how you would like to practise")
     st.caption(
-        "Your interview starts in text mode. If you choose video, live avatar "
-        "video is optional and requires camera and microphone permission."
+        "Text is the default. To use live video, you must allow both camera and "
+        "microphone access when your browser asks."
     )
     mode = st.radio(
         "Interview format",
@@ -1328,7 +1419,9 @@ elif st.session_state.stage == "mode":
             "questions in text mode."
         )
         video_consent = st.checkbox(
-            "I agree to share my role, resume summary, question plan, and live audio/video with Beyond Presence for this interview.",
+            "I agree to share my role, resume summary, question plan, and live "
+            "audio/video with Beyond Presence, and understand camera and microphone "
+            "access are required.",
             key="video_consent",
         )
     if st.button("Prepare questions and begin", type="primary"):
@@ -1354,6 +1447,12 @@ elif st.session_state.stage == "mode":
                 st.session_state.video_finished = False
                 st.session_state.avatar_start_status = ""
                 st.session_state.interview_deadline_reached = False
+                session_data = None
+                failure_reason = None
+                if mode == "Video Interview":
+                    with st.spinner("Connecting Nicola’s live video..."):
+                        session_data, failure_reason = _connect_live_avatar()
+                    st.session_state.avatar_start_status = failure_reason or ""
                 add_message("user", f"I choose a {mode.lower()}.")
                 if mode == "Text Interview":
                     add_message(
@@ -1363,13 +1462,21 @@ elif st.session_state.stage == "mode":
                         f"**Question 1:** {questions[0]['question_text']}",
                     )
                 else:
-                    add_message(
-                        "assistant",
-                        "Your questions are ready. Start live video when you’re ready, "
-                        "or continue in text. If the live portion ends, we’ll continue "
-                        "from Question 1 in text and keep your video transcript for "
-                        "your review.",
-                    )
+                    if session_data:
+                        add_message(
+                            "assistant",
+                            "Your questions are ready, and Nicola is connected. "
+                            "Allow camera and microphone access in your browser to "
+                            "begin. After the live portion, we’ll continue in text "
+                            "from Question 1.",
+                        )
+                    else:
+                        add_message(
+                            "assistant",
+                            "I couldn’t connect Nicola’s live video right now. Your "
+                            "questions are ready, and you can continue with the text "
+                            "interview.",
+                        )
                 st.session_state.stage = "interview"
                 st.rerun()
             except (RuntimeError, ValueError) as exc:
@@ -1383,79 +1490,63 @@ elif st.session_state.stage == "interview":
         st.subheader("Your video interview")
         if not st.session_state.video_url:
             st.caption(
-                "Nicola’s portrait is shown by default. Start live video only if you "
-                f"want to; it will switch to text after {AVATAR_MAX_SECONDS} seconds."
+                "Nicola’s portrait is shown if live video could not connect. Camera "
+                "and microphone access are required for a live interview. Live video switches to text after "
+                f"{AVATAR_MAX_SECONDS} seconds."
             )
             st.image(INTERVIEWER_AVATAR, width=112)
             if st.session_state.avatar_start_status:
                 if st.session_state.avatar_start_status == "busy":
                     st.info(
                         "Nicola is in another live interview right now. You can "
-                        "continue with the text interviewer or try live video again later."
+                        "continue with text or try live video again later."
                     )
+                    continue_text, try_later = st.columns(2)
+                    with continue_text:
+                        if st.button("Continue with text"):
+                            _continue_in_text_after_video(
+                                fallback=False,
+                                video_was_started=False,
+                            )
+                            st.rerun()
+                    with try_later:
+                        if st.button("Try again later"):
+                            with st.spinner("Connecting Nicola’s live video..."):
+                                session_data, failure_reason = _connect_live_avatar()
+                            st.session_state.avatar_start_status = (
+                                failure_reason or ""
+                            )
+                            st.rerun()
                 elif st.session_state.avatar_start_status == "not_configured":
                     st.info(
-                        "Live video is not configured for this app yet. The app "
-                        "owner needs to add BEY_API_KEY to Streamlit Secrets. You "
-                        "can continue with the text interviewer meanwhile."
-                    )
-                elif st.session_state.avatar_start_status == "quota":
-                    st.info(
-                        "Nicola’s live-video credits are unavailable right now. "
-                        "You can continue in text or try live video again later."
+                        "Live video is not configured yet. In Streamlit Cloud, open "
+                        "your app menu → Settings → Secrets and add "
+                        "BEY_API_KEY = \"your key\" (or "
+                        "BEYOND_PRESENCE_API_KEY = \"your key\"), then save and "
+                        "restart the app. Ensure the latest GitHub commit is "
+                        "deployed. A local .env file is not used by the deployed "
+                        "app. You can continue in text meanwhile."
                     )
                 else:
                     st.info(
-                        "We couldn’t connect to Nicola’s live video service. You can "
-                        "continue in text or try again later."
+                        "Nicola’s live video could not connect. You can continue "
+                        "with the text interviewer."
                     )
-                continue_text, try_later = st.columns(2)
-                with continue_text:
-                    if st.button("Continue with text"):
-                        _continue_in_text_after_video(
-                            fallback=False,
-                            video_was_started=False,
-                        )
-                        st.rerun()
-                with try_later:
-                    if st.button("Try again later"):
-                        st.session_state.avatar_start_status = ""
-                        st.rerun()
-            elif st.button("Start live video", type="primary"):
-                api_key = _get_beyond_presence_api_key()
-                if not api_key:
-                    st.session_state.avatar_start_status = "not_configured"
-                    st.rerun()
-                with st.spinner("Connecting Nicola’s live video..."):
-                    session_data, failure_reason = begin_interview_avatar(
-                        api_key,
-                        st.session_state.candidate_name,
-                        st.session_state.target_role,
-                        st.session_state.resume_summary,
-                        st.session_state.questions,
-                    )
-                if session_data is None:
-                    st.session_state.avatar_start_status = failure_reason
-                else:
-                    st.session_state.avatar_start_status = ""
-                st.rerun()
-            if not st.session_state.avatar_start_status:
-                if st.button("Continue in text", key="continue_without_live_video"):
-                    _continue_in_text_after_video(fallback=False, video_was_started=False)
-                    st.rerun()
-                if st.button(
-                    "End interview and view my scorecard",
-                    key="finish_before_live_video",
+                if (
+                    st.session_state.avatar_start_status != "busy"
+                    and st.button("Continue with text")
                 ):
-                    try:
-                        with st.spinner("Preparing your scorecard..."):
-                            _finalize_interview(force=True)
-                        st.rerun()
-                    except RuntimeError as exc:
-                        st.error(str(exc))
+                    _continue_in_text_after_video(
+                        fallback=False,
+                        video_was_started=False,
+                    )
+                    st.rerun()
+            else:
+                st.info("Nicola’s live video is connecting.")
         else:
             st.caption(
-                "Allow camera and microphone access in the player if asked. Live "
+                "Camera and microphone access are required in the player. If you "
+                "deny access, update this site’s browser permissions and reload. Live "
                 f"video ends after {AVATAR_MAX_SECONDS} seconds; your 10-minute interview continues "
                 "in text from Question 1."
             )

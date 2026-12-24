@@ -65,17 +65,17 @@ def _check_provider_live_slot(api_key):
         if response.status_code == 402:
             return "quota"
         if response.status_code == 429:
-            return None
+            return "unavailable"
         response.raise_for_status()
         conversation_response = response.json()
     except (requests.RequestException, ValueError):
-        return None
+        return "unavailable"
 
-    conversations = (
-        conversation_response.get("data", [])
-        if isinstance(conversation_response, dict)
-        else []
-    )
+    if not isinstance(conversation_response, dict):
+        return "unavailable"
+    conversations = conversation_response.get("data")
+    if not isinstance(conversations, list):
+        return "unavailable"
     for conversation in conversations:
         if not isinstance(conversation, dict):
             continue
@@ -105,6 +105,9 @@ def create_video_agent(api_key, name, role, resume_summary, questions):
         if response.status_code == 402:
             return None, "quota"
         if response.status_code == 429:
+            provider_status = _check_provider_live_slot(api_key)
+            if provider_status == "busy":
+                return None, "busy"
             return None, "unavailable"
         response.raise_for_status()
         avatar_response = response.json()
@@ -173,11 +176,7 @@ def create_video_agent(api_key, name, role, resume_summary, questions):
         if response.status_code == 402:
             return None, "quota"
         if response.status_code == 429:
-            provider_status = _check_provider_live_slot(api_key)
-            return (
-                None,
-                "busy" if provider_status == "busy" else "unavailable",
-            )
+            return None, "unavailable"
         response.raise_for_status()
         agent_response = response.json()
         agent_id = (

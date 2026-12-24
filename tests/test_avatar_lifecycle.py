@@ -63,18 +63,31 @@ class AvatarLifecycleTests(unittest.TestCase):
                         ]
                     },
                 ),
-                FakeResponse(
-                    200,
-                    {"data": [{"status": {"type": "ongoing"}}]},
-                ),
+                FakeResponse(200, {"data": []}),
             ],
         ), patch("avatar.requests.post", return_value=FakeResponse(429)):
             self.assertEqual(
                 avatar.create_video_agent("key", "Candidate", "Role", {}, questions),
-                (None, "busy"),
+                (None, "unavailable"),
             )
 
-    def test_post_rate_limit_without_active_history_is_not_reported_as_busy(self):
+    def test_active_provider_call_returns_busy_before_agent_creation(self):
+        questions = [{"question_text": "Describe your approach."}]
+        with patch(
+            "avatar.requests.get",
+            return_value=FakeResponse(
+                200,
+                {"data": [{"status": {"type": "ongoing"}}]},
+            ),
+        ), patch("avatar.requests.post") as create_agent:
+            result = avatar.create_video_agent(
+                "key", "Candidate", "Role", {}, questions
+            )
+
+        self.assertEqual(result, (None, "busy"))
+        create_agent.assert_not_called()
+
+    def test_rate_limited_agent_creation_checks_for_an_active_call(self):
         questions = [{"question_text": "Describe your approach."}]
         with patch(
             "avatar.requests.get",
@@ -92,32 +105,19 @@ class AvatarLifecycleTests(unittest.TestCase):
                         ]
                     },
                 ),
-                FakeResponse(200, {"data": []}),
+                FakeResponse(
+                    200,
+                    {"data": [{"status": {"type": "ongoing"}}]},
+                ),
             ],
         ), patch("avatar.requests.post", return_value=FakeResponse(429)):
             result = avatar.create_video_agent(
                 "key", "Candidate", "Role", {}, questions
             )
 
-        self.assertEqual(result, (None, "unavailable"))
-
-    def test_provider_history_blocks_only_when_a_call_is_ongoing(self):
-        questions = [{"question_text": "Describe your approach."}]
-        with patch(
-            "avatar.requests.get",
-            return_value=FakeResponse(
-                200,
-                {"data": [{"status": {"type": "ongoing"}}]},
-            ),
-        ), patch("avatar.requests.post") as create_agent:
-            result = avatar.create_video_agent(
-                "key", "Candidate", "Role", {}, questions
-            )
-
         self.assertEqual(result, (None, "busy"))
-        create_agent.assert_not_called()
 
-    def test_no_ongoing_call_allows_video_agent_creation(self):
+    def test_video_agent_is_created_when_no_provider_call_is_active(self):
         questions = [{"question_text": "Describe your approach."}]
         with patch(
             "avatar.requests.get",
@@ -139,7 +139,7 @@ class AvatarLifecycleTests(unittest.TestCase):
         ), patch(
             "avatar.requests.post",
             return_value=FakeResponse(200, {"id": "agent-id"}),
-        ):
+        ) as create_agent:
             result = avatar.create_video_agent(
                 "key", "Candidate", "Role", {}, questions
             )
@@ -150,6 +150,10 @@ class AvatarLifecycleTests(unittest.TestCase):
                 {"agent_id": "agent-id", "url": "https://bey.chat/agent-id"},
                 None,
             ),
+        )
+        self.assertEqual(
+            create_agent.call_args.args[0],
+            "https://api.bey.dev/v1/agents",
         )
 
     def test_failed_live_start_releases_slot_and_reports_unavailable(self):

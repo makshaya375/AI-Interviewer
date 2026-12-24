@@ -61,27 +61,46 @@ Open the local URL printed in the terminal, usually
    ```toml
    GROQ_API_KEY = "your_groq_api_key"
    BEY_API_KEY = "your_beyond_presence_api_key"
+
+   # Optional: enables Forgot password email codes
+   SMTP_HOST = "smtp.gmail.com"
+   SMTP_PORT = 587
+   SMTP_USERNAME = "your_sender_email"
+   SMTP_PASSWORD = "your_email_provider_app_password"
+   SMTP_SENDER = "your_sender_email"
    ```
 
+   `BEY_API_KEY` is the recommended name. The app also accepts
+   `BEYOND_PRESENCE_API_KEY` in Streamlit Secrets for compatibility. Save the
+   secrets and restart the deployed app after updating them.
+   Password reset also accepts optional `SMTP_USE_TLS` and `SMTP_USE_SSL`
+   boolean settings; defaults are TLS on and SSL off. Use an email-provider
+   app password where required, not your personal account password.
+
+   These are Streamlit Cloud secrets; local `.env` or
+   `.streamlit\secrets.toml` files are not uploaded with the app.
+
 Groq is needed for resume analysis and scorecards. Beyond Presence is only
-needed when a candidate chooses **Start live video**. Never put real keys in
-the repository, README, or `.env.example`.
+needed when a candidate chooses **Video Interview**. Live video requires
+camera and microphone permission. Never put real keys in the repository,
+README, or `.env.example`.
 
 ## Video session behaviour
 
-The app checks Beyond Presence conversation history before creating a live
-session. If Nicola is already in a call, the candidate can continue with text
-or try live video later. Otherwise, the app attempts to start the call. If live
-video cannot start, text practice remains available. After 150 seconds of live
-video, the app returns to text at Question 1; the overall interview can
-continue for up to 10 minutes, and the video transcript is included in the
-final evaluation when available.
+After the candidate chooses **Video Interview** and begins, the app checks for
+an ongoing Beyond Presence call and connects the agent if the slot is free. If
+another call is active, the candidate can continue in text or try the video
+again later. The app also prevents overlapping starts from its own visitors.
+After 150 seconds of live video, the app returns to text at Question 1; the
+overall interview can continue for up to 10 minutes, and the video transcript
+is included in the final evaluation when available.
 
 ## Accounts and data
 
 Accounts use a local SQLite database. Passwords are stored as salted PBKDF2
-hashes. This account system does not provide email verification or password
-resets and is intended for a project/demo, not as a production identity
+hashes. Forgot password sends a short-lived, one-time code by email and
+requires the SMTP secrets above. This account system does not provide email
+verification and is intended for a project/demo, not as a production identity
 provider. On hosted platforms, local database files may not persist across
 restarts or redeployments.
 
@@ -95,7 +114,7 @@ using the app with sensitive information.
 ## Project files
 
 - `app.py` — landing page, account screens, and interview flow
-- `auth.py` — local account creation and password verification
+- `auth.py` — local account creation, sign-in, and email password resets
 - `avatar.py` — Beyond Presence live-video integration
 - `interview.py` — question generation and answer evaluation
 - `utils.py` — resume processing and shared helpers

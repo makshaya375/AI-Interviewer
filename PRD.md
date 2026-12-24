@@ -27,13 +27,17 @@ hiring decision or employment prediction.
   flow after login; they do not create a second interview application.
 - Allow users to create accounts using an email address and a password of at
   least 12 characters, then log in with those same credentials.
+- Provide a **Forgot password?** flow that sends a short-lived, single-use
+  verification code to the account email before allowing a password change.
+  Read SMTP credentials only from Streamlit Secrets.
 - Store account emails and salted PBKDF2 password hashes in a separate local
   `accounts.db` SQLite file. Never store plaintext passwords or send account
   passwords to Groq or Beyond Presence.
 - Include **Try Demo** on the landing page and login page. Demo access bypasses
   account creation and opens the existing interview flow.
-- Show a plain-language Privacy Notice on the landing page and account screens.
-  Ask new users to acknowledge it before account creation.
+- Do not show a standalone Privacy Notice section on the landing or account
+  screens. Keep concise consent prompts at the points where resume or video
+  information is processed.
 - Clearly explain that scores are practice feedback, identify when resume and
   answer text is sent to Groq, and request separate consent before video
   processing by Beyond Presence.
@@ -60,8 +64,9 @@ hiring decision or employment prediction.
 2. Ask for the candidate's name once and greet them by name.
 3. Ask the target role and accept a PDF resume.
 4. With consent, extract and summarize resume text using Groq.
-5. Start in text mode by default. With consent, let users explicitly start an
-   optional Beyond Presence live-video session.
+5. Start in text mode by default. If the user selects Video Interview and
+   consents, check for an active Beyond Presence call and connect an agent
+   directly when they begin the interview if the provider is available.
 6. Ask eight resume- and role-informed questions, one at a time.
 7. Evaluate answers and show the report on the same page.
 
@@ -76,18 +81,18 @@ hiring decision or employment prediction.
 - Generate a balanced role/resume-specific interview question plan.
 - Text mode must work without video credentials. Visitors, including Try Demo,
   start in text mode with Nicola's static portrait. Live video requires
-  camera/microphone consent and an explicit **Start live video** click. Create a
-  session-specific Beyond Presence agent with a warm, natural conversational
-  style. Prefer Genesis-3 avatars with low-intensity automatic expressions
-  when available. Read its API key only from Streamlit Secrets as `BEY_API_KEY`.
+  camera/microphone consent and browser permission for both devices. Connect a
+  session-specific Beyond Presence agent directly when the user begins the
+  video interview. Prefer Genesis-3 avatars with low-intensity automatic
+  expressions when available. Read its API key from Streamlit Secrets as
+  `BEY_API_KEY` or `BEYOND_PRESENCE_API_KEY`.
 - Limit each live avatar session to 150 seconds and enforce a shared one-session
   lock across Streamlit visitors. Check Beyond Presence conversation history
-  for an ongoing call before creating a new agent. If Nicola is already in a
-  call, say so and offer **Continue with text** or **Try again later**. If there
-  is no ongoing call, proceed with the live interview. Distinguish missing
-  configuration and exhausted credits from an occupied slot; never expose raw
-  HTTP errors. The full interview remains active for up to 600 seconds,
-  independently of the live-avatar timer.
+  before creating a new agent. If an active call is confirmed, offer **Continue
+  with text** or **Try again later**. If the provider is available, connect the
+  agent directly. If the provider cannot start the agent, show a safe text
+  fallback without raw HTTP errors. The full interview remains active for up to
+  600 seconds, independently of the live-avatar timer.
 - When live video ends or reaches its 150-second limit, remove the live player,
   release the shared slot, and restart the text questions from Question 1 in the
   same interview. Retrieve and include the video transcript in the final
