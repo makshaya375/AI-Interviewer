@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 520" role="img" aria-label="Illustrative AI interview scorecard preview">
+  <defs>
+    <linearGradient id="preview-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#F8FBFF"/>
+      <stop offset="1" stop-color="#EAF2FF"/>
+    </linearGradient>
+    <linearGradient id="score-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2563EB"/>
+      <stop offset="1" stop-color="#1D4ED8"/>
+    </linearGradient>
+    <filter id="card-shadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#0F172A" flood-opacity=".10"/>
+    </filter>
+  </defs>
+  <rect width="760" height="520" rx="24" fill="url(#preview-bg)"/>
+  <rect x="24" y="20" width="712" height="480" rx="16" fill="#FFFFFF" stroke="#DCE5F0" filter="url(#card-shadow)"/>
+  <path d="M40 20h680a16 16 0 0 1 16 16v42H24V36a16 16 0 0 1 16-16z" fill="#FBFCFE"/>
+  <path d="M24 78h712" stroke="#E2E8F0"/>
+  <rect x="48" y="39" width="26" height="26" rx="7" fill="#2563EB"/>
+  <path d="M55 46h9l5 5v8H55zM64 46v5h5" fill="none" stroke="#FFFFFF" stroke-width="1.7" stroke-linejoin="round"/>
+  <text x="86" y="57" fill="#0F172A" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="16" font-weight="700">AI Interviewer</text>
+  <rect x="583" y="40" width="126" height="24" rx="6" fill="#EFF6FF"/>
+  <text x="646" y="56" text-anchor="middle" fill="#1D4ED8" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" letter-spacing=".6">SAMPLE SCORECARD</text>
+
+  <text x="52" y="116" fill="#64748B" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" letter-spacing="1">YOUR PRACTICE RESULTS</text>
+  <text x="52" y="145" fill="#0F172A" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="23" font-weight="700">A clear next step, not just a score.</text>
+
+  <rect x="48" y="166" width="238" height="146" rx="12" fill="url(#score-bg)"/>
+  <text x="68" y="194" fill="#DBEAFE" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11" font-weight="600">OVERALL PRACTICE SCORE</text>
+  <text x="68" y="260" fill="#FFFFFF" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="59" font-weight="700">84</text>
+  <text x="157" y="259" fill="#DBEAFE" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="16">/ 100</text>
+  <rect x="68" y="278" width="96" height="20" rx="5" fill="#FFFFFF" fill-opacity=".16"/>
+  <text x="116" y="292" text-anchor="middle" fill="#FFFFFF" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="10" font-weight="600">GOOD PROGRESS</text>
+
+  <rect x="302" y="166" width="410" height="146" rx="12" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <text x="324" y="193" fill="#0F172A" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="14" font-weight="700">Your skill breakdown</text>
+  <text x="324" y="223" fill="#475569" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11">Relevance</text>
+  <text x="689" y="223" text-anchor="end" fill="#1E293B" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11" font-weight="700">4 / 5</text>
+  <rect x="324" y="231" width="365" height="6" rx="3" fill="#E2E8F0"/>
+  <rect x="324" y="231" width="292" height="6" rx="3" fill="#3B82F6"/>
+  <text x="324" y="259" fill="#475569" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11">Role knowledge</text>
+  <text x="689" y="259" text-anchor="end" fill="#1E293B" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11" font-weight="700">4 / 5</text>
+  <rect x="324" y="267" width="365" height="6" rx="3" fill="#E2E8F0"/>
+  <rect x="324" y="267" width="292" height="6" rx="3" fill="#3B82F6"/>
+  <text x="324" y="295" fill="#475569" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11">Examples and evidence</text>
+  <text x="689" y="295" text-anchor="end" fill="#1E293B" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11" font-weight="700">4 / 5</text>
+  <rect x="324" y="303" width="365" height="6" rx="3" fill="#E2E8F0"/>
+  <rect x="324" y="303" width="292" height="6" rx="3" fill="#3B82F6"/>
+
+  <rect x="48" y="330" width="664" height="94" rx="11" fill="#F8FBFF" stroke="#DBEAFE"/>
+  <circle cx="75" cy="358" r="13" fill="#DBEAFE"/>
+  <path d="M70 358l3 3 6-7" fill="none" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="99" y="359" fill="#1D4ED8" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11" font-weight="700">A NOTE FOR YOUR NEXT ROUND</text>
+  <text x="70" y="390" fill="#1E293B" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" font-weight="700">You have a good foundation. Keep going one answer at a time.</text>
+  <text x="70" y="408" fill="#64748B" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="10">Example feedback is supportive and focused on practice, not judgment.</text>
+
+  <text x="52" y="458" fill="#64748B" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="10">Illustrative preview only · Your scorecard is based on your own answers.</text>
+</svg>

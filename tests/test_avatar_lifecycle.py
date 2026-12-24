@@ -1,0 +1,218 @@
+import unittest
+from unittest.mock import patch
+
+import avatar
+
+
+class FakeResponse:
+    def __init__(self, status_code, payload=None):
+        self.status_code = status_code
+        self.payload = payload or {}
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise avatar.requests.HTTPError(response=self)
+
+    def json(self):
+        return self.payload
+
+
+class AvatarLifecycleTests(unittest.TestCase):
+    def setUp(self):
+        avatar.get_live_slot.clear()
+
+    def tearDown(self):
+        avatar.get_live_slot.clear()
+
+    def test_live_slot_is_shared_and_expires_after_lease(self):
+        with patch("avatar.time.time", side_effect=[100.0, 110.0, 250.0]):
+            self.assertTrue(avatar.claim_live_slot("first"))
+            self.assertFalse(avatar.claim_live_slot("second"))
+            self.assertTrue(avatar.claim_live_slot("second"))
+
+        self.assertEqual(avatar.get_live_slot()["owner"], "second")
+
+    def test_interview_expires_at_600_seconds(self):
+        with patch("avatar.time.time", return_value=699.0):
+            self.assertFalse(avatar.has_interview_expired(100.0))
+        with patch("avatar.time.time", return_value=700.0):
+            self.assertTrue(avatar.has_interview_expired(100.0))
+        self.assertFalse(avatar.has_interview_expired(None))
+
+    def test_http_402_and_429_start_failures_return_cleanly(self):
+        questions = [{"question_text": "Describe your approach."}]
+        with patch("avatar.requests.get", return_value=FakeResponse(402)):
+            self.assertEqual(
+                avatar.create_video_agent("key", "Candidate", "Role", {}, questions),
+                (None, "quota"),
+            )
+
+        with patch(
+            "avatar.requests.get",
+            side_effect=[
+                FakeResponse(200, {"data": []}),
+                FakeResponse(
+                    200,
+                    {
+                        "data": [
+                            {
+                                "id": "avatar-id",
+                                "model": "genesis-3",
+                                "status": "available",
+                            }
+                        ]
+                    },
+                ),
+                FakeResponse(
+                    200,
+                    {"data": [{"status": {"type": "ongoing"}}]},
+                ),
+            ],
+        ), patch("avatar.requests.post", return_value=FakeResponse(429)):
+            self.assertEqual(
+                avatar.create_video_agent("key", "Candidate", "Role", {}, questions),
+                (None, "busy"),
+            )
+
+    def test_post_rate_limit_without_active_history_is_not_reported_as_busy(self):
+        questions = [{"question_text": "Describe your approach."}]
+        with patch(
+            "avatar.requests.get",
+            side_effect=[
+                FakeResponse(200, {"data": []}),
+                FakeResponse(
+                    200,
+                    {
+                        "data": [
+                            {
+                                "id": "avatar-id",
+                                "model": "genesis-3",
+                                "status": "available",
+                            }
+                        ]
+                    },
+                ),
+                FakeResponse(200, {"data": []}),
+            ],
+        ), patch("avatar.requests.post", return_value=FakeResponse(429)):
+            result = avatar.create_video_agent(
+                "key", "Candidate", "Role", {}, questions
+            )
+
+        self.assertEqual(result, (None, "unavailable"))
+
+    def test_provider_history_blocks_only_when_a_call_is_ongoing(self):
+        questions = [{"question_text": "Describe your approach."}]
+        with patch(
+            "avatar.requests.get",
+            return_value=FakeResponse(
+                200,
+                {"data": [{"status": {"type": "ongoing"}}]},
+            ),
+        ), patch("avatar.requests.post") as create_agent:
+            result = avatar.create_video_agent(
+                "key", "Candidate", "Role", {}, questions
+            )
+
+        self.assertEqual(result, (None, "busy"))
+        create_agent.assert_not_called()
+
+    def test_no_ongoing_call_allows_video_agent_creation(self):
+        questions = [{"question_text": "Describe your approach."}]
+        with patch(
+            "avatar.requests.get",
+            side_effect=[
+                FakeResponse(200, {"data": []}),
+                FakeResponse(
+                    200,
+                    {
+                        "data": [
+                            {
+                                "id": "avatar-id",
+                                "model": "genesis-3",
+                                "status": "available",
+                            }
+                        ]
+                    },
+                ),
+            ],
+        ), patch(
+            "avatar.requests.post",
+            return_value=FakeResponse(200, {"id": "agent-id"}),
+        ):
+            result = avatar.create_video_agent(
+                "key", "Candidate", "Role", {}, questions
+            )
+
+        self.assertEqual(
+            result,
+            (
+                {"agent_id": "agent-id", "url": "https://bey.chat/agent-id"},
+                None,
+            ),
+        )
+
+    def test_failed_live_start_releases_slot_and_reports_unavailable(self):
+        state = {"avatar_fallback": False}
+        with patch.object(avatar.st, "session_state", state), patch(
+            "avatar.claim_live_slot", return_value=True
+        ), patch("avatar.create_video_agent", return_value=(None, "unavailable")), patch(
+            "avatar.release_live_slot"
+        ) as release:
+            session, reason = avatar.begin_interview_avatar(
+                "key",
+                "Candidate",
+                "Role",
+                {},
+                [{"question_text": "Describe your approach."}],
+            )
+
+        self.assertIsNone(session)
+        self.assertEqual(reason, "unavailable")
+        release.assert_called_once_with(state["visitor_id"])
+
+    def test_busy_slot_returns_busy_without_creating_an_agent(self):
+        state = {}
+        with patch.object(avatar.st, "session_state", state), patch(
+            "avatar.claim_live_slot", return_value=False
+        ), patch("avatar.create_video_agent") as create_agent:
+            session, reason = avatar.begin_interview_avatar(
+                "key", "Candidate", "Role", {}, [{"question_text": "Question."}]
+            )
+
+        self.assertIsNone(session)
+        self.assertEqual(reason, "busy")
+        create_agent.assert_not_called()
+
+    def test_avatar_deadline_releases_slot_and_resets_text_interview(self):
+        state = {
+            "visitor_id": "visitor",
+            "avatar_start": 100.0,
+            "interview_start": 50.0,
+            "avatar_fallback": False,
+            "video_url": "https://bey.chat/session",
+            "mode": "Video Interview",
+            "question_index": 3,
+            "answers": [{"answer": "saved before live mode"}],
+        }
+        slot = avatar.get_live_slot()
+        slot["owner"] = "visitor"
+        slot["expires_at"] = 400.0
+
+        with patch.object(avatar.st, "session_state", state), patch(
+            "avatar.time.time", return_value=250.0
+        ):
+            self.assertTrue(avatar.check_avatar_timer_and_release())
+
+        self.assertIsNone(state["avatar_start"])
+        self.assertEqual(state["interview_start"], 50.0)
+        self.assertEqual(state["video_url"], "")
+        self.assertTrue(state["avatar_fallback"])
+        self.assertEqual(state["mode"], "Text Interview")
+        self.assertEqual(state["question_index"], 0)
+        self.assertEqual(state["answers"], [])
+        self.assertIsNone(slot["owner"])
+
+
+if __name__ == "__main__":
+    unittest.main()
