@@ -32,6 +32,24 @@ class GroqJsonTests(unittest.TestCase):
             8192,
         )
 
+    def test_request_reads_groq_key_from_streamlit_secrets(self):
+        client = Mock()
+        client.chat.completions.create.return_value = SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content='{"question_evaluations": []}')
+                )
+            ]
+        )
+        with patch.object(
+            utils.st, "secrets", {"GROQ_API_KEY": "streamlit-secret"}
+        ), patch.dict(os.environ, {"GROQ_API_KEY": ""}), patch(
+            "utils.Groq", return_value=client
+        ) as groq_client:
+            utils.groq_json("system", "user")
+
+        groq_client.assert_called_once_with(api_key="streamlit-secret")
+
     def test_json_validation_error_is_safe_and_actionable(self):
         request = httpx.Request("POST", "https://api.groq.com")
         response = httpx.Response(400, request=request)

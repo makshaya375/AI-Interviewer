@@ -5,6 +5,7 @@ from io import BytesIO
 from pathlib import Path
 
 import streamlit as st
+from streamlit.errors import StreamlitSecretNotFoundError
 from groq import APIStatusError, Groq, GroqError
 from pypdf import PdfReader
 
@@ -18,9 +19,19 @@ INTERVIEWER_AVATAR = str(
 
 
 def groq_json(system_prompt, user_prompt, max_completion_tokens=4096):
-    api_key = os.getenv("GROQ_API_KEY", "").strip()
+    try:
+        configured_api_key = st.secrets["GROQ_API_KEY"]
+    except (KeyError, StreamlitSecretNotFoundError):
+        configured_api_key = ""
+    api_key = (
+        configured_api_key.strip()
+        if isinstance(configured_api_key, str)
+        else ""
+    ) or os.getenv("GROQ_API_KEY", "").strip()
     if not api_key:
-        raise RuntimeError("Add your GROQ_API_KEY to the .env file.")
+        raise RuntimeError(
+            "Set GROQ_API_KEY in Streamlit Secrets or in your local .env file."
+        )
     try:
         response = Groq(api_key=api_key).chat.completions.create(
             model=GROQ_MODEL,
