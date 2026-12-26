@@ -155,6 +155,10 @@ class AvatarLifecycleTests(unittest.TestCase):
             create_agent.call_args.args[0],
             "https://api.bey.dev/v1/agents",
         )
+        self.assertIn(
+            "We'll continue the rest of our interview in text mode right from this question.",
+            create_agent.call_args.kwargs["json"]["system_prompt"],
+        )
 
     def test_failed_live_start_releases_slot_and_reports_unavailable(self):
         state = {"avatar_fallback": False}
@@ -188,7 +192,7 @@ class AvatarLifecycleTests(unittest.TestCase):
         self.assertEqual(reason, "busy")
         create_agent.assert_not_called()
 
-    def test_avatar_deadline_releases_slot_and_resets_text_interview(self):
+    def test_avatar_deadline_releases_slot_and_resumes_without_losing_answers(self):
         state = {
             "visitor_id": "visitor",
             "avatar_start": 100.0,
@@ -197,6 +201,7 @@ class AvatarLifecycleTests(unittest.TestCase):
             "video_url": "https://bey.chat/session",
             "mode": "Video Interview",
             "question_index": 3,
+            "last_video_question_idx": 2,
             "answers": [{"answer": "saved before live mode"}],
         }
         slot = avatar.get_live_slot()
@@ -213,9 +218,41 @@ class AvatarLifecycleTests(unittest.TestCase):
         self.assertEqual(state["video_url"], "")
         self.assertTrue(state["avatar_fallback"])
         self.assertEqual(state["mode"], "Text Interview")
-        self.assertEqual(state["question_index"], 0)
-        self.assertEqual(state["answers"], [])
+        self.assertEqual(state["question_index"], 2)
+        self.assertEqual(state["answers"], [{"answer": "saved before live mode"}])
+        self.assertTrue(state["video_resume_pending"])
         self.assertIsNone(slot["owner"])
+
+    def test_ongoing_video_transcript_is_available_for_question_tracking(self):
+        with patch(
+            "avatar.requests.get",
+            side_effect=[
+                FakeResponse(
+                    200,
+                    {
+                        "data": [
+                            {
+                                "id": "conversation-id",
+                                "agent_id": "agent-id",
+                                "status": {"type": "ongoing"},
+                            }
+                        ]
+                    },
+                ),
+                FakeResponse(
+                    200,
+                    [
+                        {"sender": "agent", "message": "Tell me about your project?"},
+                        {"sender": "user", "message": "I built a dashboard."},
+                    ],
+                ),
+            ],
+        ):
+            result = avatar.get_video_transcript("key", "agent-id")
+
+        self.assertEqual(result["status"], "ongoing")
+        self.assertIn("Interviewer: Tell me about your project?", result["transcript"])
+        self.assertIn("Candidate: I built a dashboard.", result["transcript"])
 
 
 if __name__ == "__main__":

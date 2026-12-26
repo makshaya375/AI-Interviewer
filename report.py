@@ -40,9 +40,22 @@ def render_results():
     st.markdown(
         "Review what went well, where you can add more detail, and what to practise next."
     )
+    has_video_answers = any(
+        item.get("video_answer") for item in result["evaluations"]
+    )
+    has_text_answers = any(
+        item.get("text_answer") for item in result["evaluations"]
+    )
+    interview_mode = (
+        "Video + Text Interview"
+        if has_video_answers and has_text_answers
+        else "Video Interview"
+        if has_video_answers
+        else "Text Interview"
+    )
     st.caption(
         f"{st.session_state.candidate_name} — {st.session_state.target_role} "
-        f"({st.session_state.mode})"
+        f"({interview_mode})"
     )
     st.info(
         "This scorecard is AI-generated practice feedback. It is not a hiring "
@@ -109,8 +122,15 @@ def render_results():
                     "No response was received for this question. It is shown here "
                     "for practice and was not counted against your answered questions."
                 )
-            st.markdown("**What you wrote**")
-            st.write(item["answer"] or "No answer provided.")
+            if item.get("video_answer"):
+                st.markdown("**Video response**")
+                st.write(item["video_answer"])
+            if item.get("text_answer"):
+                st.markdown("**Text response**")
+                st.write(item["text_answer"])
+            if not item.get("video_answer") and not item.get("text_answer"):
+                st.markdown("**What you wrote**")
+                st.write(item["answer"] or "No answer provided.")
             st.markdown(f"**What {INTERVIEWER_NAME} was looking for**")
             expected_points = (
                 item.get("expected_points")

@@ -10,6 +10,8 @@ load_dotenv()
 
 from avatar import (
     AVATAR_MAX_SECONDS,
+    INTERVIEW_MAX_SECONDS,
+    VIDEO_WRAPUP_SECONDS,
     begin_interview_avatar,
     check_avatar_timer_and_release,
     end_interview_cleanup,
@@ -25,7 +27,11 @@ from auth import (
     request_password_reset,
     reset_password,
 )
-from interview import evaluate_interview, generate_questions
+from interview import (
+    evaluate_interview,
+    find_last_video_question,
+    generate_questions,
+)
 from report import show_results_page
 from utils import (
     INTERVIEWER_AVATAR,
@@ -50,6 +56,12 @@ st.set_page_config(
 )
 initialize_state()
 initialize_auth_db()
+for key, default in (
+    ("last_video_question", ""),
+    ("last_video_question_idx", 0),
+    ("video_resume_pending", False),
+):
+    st.session_state.setdefault(key, default)
 
 def _get_beyond_presence_api_key():
     for secret_name in ("BEY_API_KEY", "BEYOND_PRESENCE_API_KEY"):
@@ -90,16 +102,27 @@ def _get_password_reset_email_settings():
 
 
 def _announce_text_restart():
+    question_index = st.session_state.last_video_question_idx
+    question = (
+        st.session_state.last_video_question
+        or st.session_state.questions[question_index]["question_text"]
+    )
     add_message(
         "assistant",
-        "The live video portion has ended. Let’s continue in text from the first "
-        f"question, and I’ll include the video transcript in your review.\n\n"
-        f"**Question 1:** {st.session_state.questions[0]['question_text']}",
+        "The live video portion has ended. Let’s continue in text from the last "
+        "question Nicola asked. Your video responses will be included in your "
+        "review.\n\n"
+        f"**Question {question_index + 1}:** {question}",
     )
 
 
 def _continue_in_text_after_video(fallback=True, video_was_started=True):
-    switch_to_text_fallback(fallback=fallback)
+    if video_was_started:
+        _refresh_video_transcript()
+    switch_to_text_fallback(
+        fallback=fallback,
+        resumed_from_video=video_was_started,
+    )
     if video_was_started:
         _announce_text_restart()
     else:
@@ -136,13 +159,31 @@ def _refresh_video_transcript():
     except RuntimeError:
         return "unavailable"
 
-    if session["status"] == "completed":
-        transcript = session["transcript"].strip()
-        if not transcript:
-            return "transcript_pending"
+    transcript = session["transcript"].strip()
+    if transcript:
         st.session_state.video_transcript = transcript
+        question, question_index = find_last_video_question(
+            transcript,
+            st.session_state.questions,
+        )
+        if question:
+            st.session_state.last_video_question = question
+            st.session_state.last_video_question_idx = question_index
+    if session["status"] == "completed":
+        if not st.session_state.video_transcript:
+            return "transcript_pending"
         st.session_state.video_finished = True
     return session["status"]
+
+
+def _check_video_deadline():
+    avatar_start = st.session_state.avatar_start
+    if (
+        avatar_start is not None
+        and time.time() - avatar_start >= AVATAR_MAX_SECONDS
+    ):
+        _refresh_video_transcript()
+    return check_avatar_timer_and_release()
 
 
 def _finalize_interview(force=False):
@@ -318,6 +359,13 @@ def add_design_styles():
         [data-testid="stMetricValue"] {
             color: #1D4ED8;
             font-weight: 750;
+        }
+        .st-key-interview-timer {
+            position: sticky;
+            top: 0.5rem;
+            z-index: 1000;
+            padding: 0.4rem 0;
+            background: rgba(248, 250, 252, 0.96);
         }
         [data-testid="stProgress"] > div > div {
             background: #2563EB;
@@ -1272,11 +1320,44 @@ def monitor_video_completion():
 
 
 @st.fragment(run_every="1s")
+def render_interview_timer():
+    if st.session_state.stage != "interview" or st.session_state.result:
+        return
+    interview_start = st.session_state.interview_start
+    if interview_start is None:
+        return
+    remaining = max(
+        0,
+        int(INTERVIEW_MAX_SECONDS - (time.time() - interview_start) + 0.999),
+    )
+    with st.container(key="interview-timer"):
+        st.metric(
+            "Time remaining",
+            f"{remaining // 60:02d}:{remaining % 60:02d}",
+        )
+
+
+@st.fragment(run_every="1s")
+def monitor_video_wrapup_cue():
+    avatar_start = st.session_state.avatar_start
+    if (
+        st.session_state.stage == "interview"
+        and st.session_state.mode == "Video Interview"
+        and avatar_start is not None
+        and VIDEO_WRAPUP_SECONDS <= time.time() - avatar_start < AVATAR_MAX_SECONDS
+    ):
+        st.info(
+            "Nicola’s 2:15 wrap-up cue is due: “We'll continue the rest of our "
+            "interview in text mode right from this question.”"
+        )
+
+
+@st.fragment(run_every="1s")
 def monitor_interview_deadline():
     if st.session_state.stage != "interview" or st.session_state.result:
         return
 
-    if check_avatar_timer_and_release():
+    if _check_video_deadline():
         _announce_text_restart()
         st.rerun()
         return
@@ -1299,6 +1380,9 @@ def monitor_interview_deadline():
 if st.session_state.result:
     show_results_page()
     st.stop()
+
+if st.session_state.stage == "interview":
+    render_interview_timer()
 
 show_chat_history()
 
@@ -1411,6 +1495,22 @@ elif st.session_state.stage == "mode":
         horizontal=True,
         key="mode_choice",
     )
+    if mode == "Text Interview":
+        preview, timer = st.columns([1.6, 1], vertical_alignment="center")
+        with preview:
+            portrait, welcome = st.columns([0.45, 1.55], vertical_alignment="center")
+            with portrait:
+                st.image(INTERVIEWER_AVATAR, width=88)
+            with welcome:
+                st.markdown(
+                    f"**Meet {INTERVIEWER_NAME}**\n\n"
+                    f"“Hi {st.session_state.candidate_name}, I’m {INTERVIEWER_NAME}. "
+                    "I’ll ask one question at a time. Take a breath and answer in "
+                    "your own words.”"
+                )
+        with timer:
+            st.metric("Overall interview time", "10:00")
+            st.caption("The countdown starts when you begin.")
     video_consent = True
     if mode == "Video Interview":
         st.caption(
@@ -1447,6 +1547,9 @@ elif st.session_state.stage == "mode":
                 st.session_state.video_finished = False
                 st.session_state.avatar_start_status = ""
                 st.session_state.interview_deadline_reached = False
+                st.session_state.last_video_question = ""
+                st.session_state.last_video_question_idx = 0
+                st.session_state.video_resume_pending = False
                 session_data = None
                 failure_reason = None
                 if mode == "Video Interview":
@@ -1468,7 +1571,7 @@ elif st.session_state.stage == "mode":
                             "Your questions are ready, and Nicola is connected. "
                             "Allow camera and microphone access in your browser to "
                             "begin. After the live portion, we’ll continue in text "
-                            "from Question 1.",
+                            "from Nicola’s last video question.",
                         )
                     else:
                         add_message(
@@ -1483,10 +1586,11 @@ elif st.session_state.stage == "mode":
                 st.error(str(exc))
 
 elif st.session_state.stage == "interview":
-    if check_avatar_timer_and_release():
+    if _check_video_deadline():
         _announce_text_restart()
 
     if st.session_state.mode == "Video Interview":
+        monitor_video_wrapup_cue()
         st.subheader("Your video interview")
         if not st.session_state.video_url:
             st.caption(
@@ -1548,7 +1652,7 @@ elif st.session_state.stage == "interview":
                 "Camera and microphone access are required in the player. If you "
                 "deny access, update this site’s browser permissions and reload. Live "
                 f"video ends after {AVATAR_MAX_SECONDS} seconds; your 10-minute interview continues "
-                "in text from Question 1."
+                "in text from Nicola’s last video question."
             )
             st.components.v1.iframe(
                 st.session_state.video_url,
@@ -1562,10 +1666,16 @@ elif st.session_state.stage == "interview":
         question_index = st.session_state.question_index
         questions = st.session_state.questions
         st.subheader("Your text interview")
+        st.image(INTERVIEWER_AVATAR, width=80)
         if st.session_state.avatar_fallback:
             st.info(
                 "Nicola is continuing with her portrait in text. Your interview "
                 "and scorecard are still available."
+            )
+        if st.session_state.video_resume_pending:
+            st.info(
+                "Your interview resumed from Nicola’s last video question. "
+                "Your remaining time is unchanged."
             )
         st.caption("Take your time. Answer in your own words; you can finish early.")
         current_question = min(question_index + 1, len(questions))
@@ -1576,7 +1686,15 @@ elif st.session_state.stage == "interview":
         )
         st.progress(current_question / len(questions))
         if question_index < len(questions):
+            question_text = questions[question_index]["question_text"]
+            if (
+                st.session_state.video_resume_pending
+                and question_index == st.session_state.last_video_question_idx
+                and st.session_state.last_video_question
+            ):
+                question_text = st.session_state.last_video_question
             with st.form(f"answer_form_{question_index}"):
+                st.markdown(f"**Question {current_question}:** {question_text}")
                 answer = st.text_area(
                     "Write your answer",
                     height=150,
@@ -1599,6 +1717,7 @@ elif st.session_state.stage == "interview":
                         }
                     )
                     add_message("user", answer.strip())
+                    st.session_state.video_resume_pending = False
                     st.session_state.question_index += 1
                     if st.session_state.question_index < len(questions):
                         next_question = questions[st.session_state.question_index]
