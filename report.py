@@ -29,12 +29,16 @@ def encouraging_message(score):
 
 def render_results():
     result = st.session_state.result
-    for item in result["evaluations"]:
+    evaluations = sorted(
+        result["evaluations"],
+        key=lambda item: item.get("question_number", 0),
+    )
+    for item in evaluations:
         item["unanswered"] = not bool((item.get("answer") or "").strip())
         if item["unanswered"]:
             item["scores"] = {key: 0 for key in CATEGORIES}
     result["category_scores"], result["overall_score"] = score_summary(
-        result["evaluations"]
+        evaluations
     )
     st.header("Your interview scorecard")
     st.markdown(
@@ -115,8 +119,11 @@ def render_results():
         "Open a question to see what you wrote, what a strong answer should cover, "
         "and a sample approach."
     )
-    for number, item in enumerate(result["evaluations"], 1):
-        with st.expander(f"{number}. {item['question_text']}"):
+    for position, item in enumerate(evaluations, 1):
+        question_number = item.get("question_number", position)
+        with st.expander(
+            f"Question {question_number}: {item['question_text']}"
+        ):
             if item["unanswered"]:
                 st.warning(
                     "No response was received for this question. It is shown here "

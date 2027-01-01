@@ -118,7 +118,10 @@ class AvatarLifecycleTests(unittest.TestCase):
         self.assertEqual(result, (None, "busy"))
 
     def test_video_agent_is_created_when_no_provider_call_is_active(self):
-        questions = [{"question_text": "Describe your approach."}]
+        questions = [
+            {"question_text": "Describe your approach."},
+            {"question_text": "How would you improve the solution?"},
+        ]
         with patch(
             "avatar.requests.get",
             side_effect=[
@@ -156,8 +159,17 @@ class AvatarLifecycleTests(unittest.TestCase):
             "https://api.bey.dev/v1/agents",
         )
         self.assertIn(
-            "We'll continue the rest of our interview in text mode right from this question.",
+            "Let's continue with the text interview.",
             create_agent.call_args.kwargs["json"]["system_prompt"],
+        )
+        self.assertIn(
+            "Question 1: Describe your approach.",
+            create_agent.call_args.kwargs["json"]["system_prompt"],
+        )
+        prompt = create_agent.call_args.kwargs["json"]["system_prompt"]
+        self.assertLess(
+            prompt.index("Question 1: Describe your approach."),
+            prompt.index("Question 2: How would you improve the solution?"),
         )
 
     def test_failed_live_start_releases_slot_and_reports_unavailable(self):
@@ -222,6 +234,69 @@ class AvatarLifecycleTests(unittest.TestCase):
         self.assertEqual(state["answers"], [{"answer": "saved before live mode"}])
         self.assertTrue(state["video_resume_pending"])
         self.assertIsNone(slot["owner"])
+
+    def test_text_resume_uses_next_question_after_answered_video_question(self):
+        questions = [
+            {"question_id": "Q1", "question_text": "First?"},
+            {"question_id": "Q2", "question_text": "Second?"},
+            {"question_id": "Q3", "question_text": "Third?"},
+        ]
+        state = {
+            "questions": questions,
+            "video_qa_history": [
+                {
+                    "question_number": 1,
+                    "question": "First?",
+                    "answer": "Answer one.",
+                    "source": "video",
+                },
+                {
+                    "question_number": 2,
+                    "question": "Second?",
+                    "answer": "Answer two.",
+                    "source": "video",
+                },
+            ],
+            "interview_start": 50.0,
+        }
+
+        with patch.object(avatar.st, "session_state", state):
+            avatar.switch_to_text_fallback(resumed_from_video=True)
+
+        self.assertEqual(state["question_index"], 2)
+        self.assertEqual(state["video_resume_question_index"], 2)
+        self.assertEqual(state["interview_start"], 50.0)
+
+    def test_text_resume_repeats_the_unanswered_video_question(self):
+        state = {
+            "questions": [
+                {"question_id": "Q1", "question_text": "First?"},
+                {"question_id": "Q2", "question_text": "Second?"},
+                {"question_id": "Q3", "question_text": "Third?"},
+            ],
+            "video_qa_history": [
+                {
+                    "question_number": 1,
+                    "question": "First?",
+                    "answer": "Answer one.",
+                    "source": "video",
+                },
+                {
+                    "question_number": 2,
+                    "question": "Second, exactly as asked?",
+                    "answer": "",
+                    "source": "video",
+                },
+            ],
+            "interview_start": 50.0,
+        }
+
+        with patch.object(avatar.st, "session_state", state):
+            avatar.switch_to_text_fallback(resumed_from_video=True)
+
+        self.assertEqual(state["question_index"], 1)
+        self.assertEqual(state["video_resume_question_index"], 1)
+        self.assertEqual(state["interview_start"], 50.0)
 
     def test_ongoing_video_transcript_is_available_for_question_tracking(self):
         with patch(

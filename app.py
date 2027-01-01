@@ -29,8 +29,8 @@ from auth import (
 )
 from interview import (
     evaluate_interview,
-    find_last_video_question,
     generate_questions,
+    parse_video_qa_history,
 )
 from report import show_results_page
 from utils import (
@@ -60,6 +60,8 @@ for key, default in (
     ("last_video_question", ""),
     ("last_video_question_idx", 0),
     ("video_resume_pending", False),
+    ("video_resume_question_index", 0),
+    ("video_qa_history", []),
 ):
     st.session_state.setdefault(key, default)
 
@@ -102,17 +104,48 @@ def _get_password_reset_email_settings():
 
 
 def _announce_text_restart():
-    question_index = st.session_state.last_video_question_idx
-    question = (
-        st.session_state.last_video_question
-        or st.session_state.questions[question_index]["question_text"]
+    question_index = st.session_state.question_index
+    questions = st.session_state.questions
+    if question_index >= len(questions):
+        add_message(
+            "assistant",
+            "Nicola has finished the planned video questions. Your video answers "
+            "are saved; you can finish the interview and view your scorecard.",
+        )
+        return
+
+    question_number = question_index + 1
+    resume_item = next(
+        (
+            item
+            for item in st.session_state.video_qa_history
+            if item["question_number"] == question_number
+        ),
+        None,
     )
+    question = (
+        resume_item["question"]
+        if resume_item and not resume_item["answer"].strip()
+        else questions[question_index]["question_text"]
+    )
+    if resume_item and not resume_item["answer"].strip():
+        introduction = (
+            "The live video portion has ended. Nicola did not receive an answer "
+            "to her last question, so continue with that same question."
+        )
+    elif st.session_state.video_qa_history:
+        introduction = (
+            "The live video portion has ended. Your completed video Q&A is saved "
+            "above; continue with the next question."
+        )
+    else:
+        introduction = (
+            "The live video portion ended before an interview question was asked. "
+            "Let's begin with the first question."
+        )
     add_message(
         "assistant",
-        "The live video portion has ended. Let’s continue in text from the last "
-        "question Nicola asked. Your video responses will be included in your "
-        "review.\n\n"
-        f"**Question {question_index + 1}:** {question}",
+        f"{introduction}\n\n**Question {question_number}:** {question}",
     )
 
 
@@ -162,13 +195,20 @@ def _refresh_video_transcript():
     transcript = session["transcript"].strip()
     if transcript:
         st.session_state.video_transcript = transcript
-        question, question_index = find_last_video_question(
+        history = parse_video_qa_history(
             transcript,
             st.session_state.questions,
         )
-        if question:
-            st.session_state.last_video_question = question
-            st.session_state.last_video_question_idx = question_index
+        st.session_state.video_qa_history = history
+        if history:
+            latest_question = history[-1]
+            st.session_state.last_video_question = latest_question["question"]
+            st.session_state.last_video_question_idx = (
+                latest_question["question_number"] - 1
+            )
+        else:
+            st.session_state.last_video_question = ""
+            st.session_state.last_video_question_idx = 0
     if session["status"] == "completed":
         if not st.session_state.video_transcript:
             return "transcript_pending"
@@ -198,7 +238,7 @@ def _finalize_interview(force=False):
         st.session_state.resume_summary,
         st.session_state.questions,
         st.session_state.answers,
-        st.session_state.video_transcript,
+        st.session_state.video_qa_history,
     )
     st.session_state.result = result
     add_message("assistant", "Thank you for practising! Your report is ready below.")
@@ -1347,8 +1387,7 @@ def monitor_video_wrapup_cue():
         and VIDEO_WRAPUP_SECONDS <= time.time() - avatar_start < AVATAR_MAX_SECONDS
     ):
         st.info(
-            "Nicola’s 2:15 wrap-up cue is due: “We'll continue the rest of our "
-            "interview in text mode right from this question.”"
+            "At 2:15, Nicola will say: “Let's continue with the text interview.”"
         )
 
 
@@ -1539,17 +1578,21 @@ elif st.session_state.stage == "mode":
                 st.session_state.mode = mode
                 st.session_state.questions = questions
                 st.session_state.interview_start = time.time()
+                st.session_state.question_index = 0
+                st.session_state.answers = []
                 st.session_state.avatar_start = None
                 st.session_state.avatar_fallback = False
                 st.session_state.video_url = ""
                 st.session_state.video_agent_id = ""
                 st.session_state.video_transcript = ""
+                st.session_state.video_qa_history = []
                 st.session_state.video_finished = False
                 st.session_state.avatar_start_status = ""
                 st.session_state.interview_deadline_reached = False
                 st.session_state.last_video_question = ""
                 st.session_state.last_video_question_idx = 0
                 st.session_state.video_resume_pending = False
+                st.session_state.video_resume_question_index = 0
                 session_data = None
                 failure_reason = None
                 if mode == "Video Interview":
@@ -1674,9 +1717,21 @@ elif st.session_state.stage == "interview":
             )
         if st.session_state.video_resume_pending:
             st.info(
-                "Your interview resumed from Nicola’s last video question. "
-                "Your remaining time is unchanged."
+                "Your video answers are saved, and your overall interview timer "
+                "continues without resetting."
             )
+        completed_video_questions = sorted(
+            (
+                item
+                for item in st.session_state.video_qa_history
+                if item["answer"].strip()
+            ),
+            key=lambda item: item["question_number"],
+        )
+        for item in completed_video_questions:
+            st.markdown(f"**Question {item['question_number']} (Video):**")
+            st.write(item["question"])
+            st.write(item["answer"])
         st.caption("Take your time. Answer in your own words; you can finish early.")
         current_question = min(question_index + 1, len(questions))
         st.markdown(
@@ -1712,7 +1767,8 @@ elif st.session_state.stage == "interview":
                     st.session_state.answers.append(
                         {
                             "question_id": question["question_id"],
-                            "question": question["question_text"],
+                            "question_number": question_index + 1,
+                            "question": question_text,
                             "answer": answer.strip(),
                         }
                     )
