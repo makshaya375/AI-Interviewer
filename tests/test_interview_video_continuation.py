@@ -3,9 +3,12 @@ from unittest.mock import patch
 
 from interview import (
     CATEGORIES,
+    TOTAL_QUESTIONS,
     combined_interview_transcript,
     evaluate_interview,
     find_last_video_question,
+    generate_questions,
+    is_filler_turn,
     normalize_evaluation,
     parse_video_qa_history,
 )
@@ -37,14 +40,18 @@ class VideoContinuationTests(unittest.TestCase):
         self.assertEqual(question, "How did you solve a difficult project problem?")
         self.assertEqual(index, 1)
 
-    def test_follow_up_question_uses_the_closest_planned_question(self):
+    def test_first_real_video_question_is_always_numbered_one(self):
         transcript = (
             "Interviewer: Could you explain how you solved that project problem?"
         )
 
         _, index = find_last_video_question(transcript, self.questions)
 
-        self.assertEqual(index, 1)
+        self.assertEqual(index, 0)
+        self.assertEqual(
+            self.questions[0]["question_text"],
+            "Could you explain how you solved that project problem?",
+        )
 
     def test_greeting_and_readiness_confirmation_are_not_question_one(self):
         transcript = (
@@ -75,6 +82,46 @@ class VideoContinuationTests(unittest.TestCase):
                 },
             ],
         )
+
+    def test_video_questions_use_capture_order_instead_of_plan_similarity(self):
+        questions = [
+            {"question_id": f"Q{number}", "question_text": f"Planned question {number}?"}
+            for number in range(1, TOTAL_QUESTIONS + 1)
+        ]
+        questions[7]["question_text"] = "Which database powered Project Two?"
+        transcript = (
+            "Interviewer: Hello, can we start the interview?\n"
+            "Candidate: Yes, let's continue.\n"
+            "Interviewer: Which database powered Project One?\n"
+            "Candidate: PostgreSQL.\n"
+            "Interviewer: Let's continue with the text interview.\n"
+            "Interviewer: Move to next question.\n"
+            "Interviewer: Which database powered Project Two?\n"
+            "Candidate: Move to next question."
+        )
+
+        history = parse_video_qa_history(transcript, questions)
+
+        self.assertEqual(
+            [item["question_number"] for item in history],
+            [1, 2],
+        )
+        self.assertEqual(history[0]["answer"], "PostgreSQL.")
+        self.assertEqual(history[1]["answer"], "")
+        self.assertEqual(
+            [item["question_text"] for item in questions[:2]],
+            [
+                "Which database powered Project One?",
+                "Which database powered Project Two?",
+            ],
+        )
+        self.assertEqual(
+            questions[7]["question_text"],
+            "Which database powered Project Two?",
+        )
+        self.assertTrue(is_filler_turn("Move to next question."))
+        self.assertTrue(is_filler_turn("Let's continue with the text interview."))
+        self.assertFalse(is_filler_turn("I didn't understand."))
 
     def test_combined_transcript_labels_video_and_text_responses(self):
         combined = combined_interview_transcript(
@@ -205,6 +252,34 @@ class VideoContinuationTests(unittest.TestCase):
         self.assertEqual(evaluation["text_answer"], "My exact typed response.")
         self.assertEqual(evaluation["response_source"], "video_and_text")
         self.assertFalse(evaluation["unanswered"])
+
+    def test_question_generation_requires_eight_usable_questions(self):
+        generated = [
+            {"question_text": f"Interview question {number}?"}
+            for number in range(1, TOTAL_QUESTIONS + 1)
+        ]
+        with patch(
+            "interview.groq_json",
+            return_value={
+                "questions": [
+                    {"question_text": "Hello, can we start?"}
+                ] + generated
+            },
+        ):
+            questions = generate_questions("Analyst", {})
+        self.assertEqual(len(questions), TOTAL_QUESTIONS)
+        self.assertEqual(questions[0]["question_text"], "Interview question 1?")
+
+        with patch(
+            "interview.groq_json",
+            return_value={
+                "questions": [
+                    {"question_text": "Move to next question."}
+                ] + generated[:-1]
+            },
+        ):
+            with self.assertRaisesRegex(RuntimeError, "exactly 8 are required"):
+                generate_questions("Analyst", {})
 
 
 if __name__ == "__main__":
