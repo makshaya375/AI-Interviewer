@@ -28,7 +28,7 @@ class VideoContinuationTests(unittest.TestCase):
             },
         ]
 
-    def test_last_video_question_is_matched_to_the_active_question_plan(self):
+    def test_last_video_question_returns_its_sequential_number(self):
         transcript = (
             "Interviewer: Tell me about your experience?\n"
             "Candidate: I worked on a reporting project.\n"
@@ -122,6 +122,84 @@ class VideoContinuationTests(unittest.TestCase):
         self.assertTrue(is_filler_turn("Move to next question."))
         self.assertTrue(is_filler_turn("Let's continue with the text interview."))
         self.assertFalse(is_filler_turn("I didn't understand."))
+
+    def test_repeated_video_question_merges_clarification_and_real_answer(self):
+        questions = [
+            {"question_id": f"Q{number}", "question_text": f"Planned {number}?"}
+            for number in range(1, TOTAL_QUESTIONS + 1)
+        ]
+        transcript = (
+            "Interviewer: Tell me about the Smart Event Registration Mailer?\n"
+            "Candidate: I built it to send event reminders.\n"
+            "Interviewer: How would you redesign the campus helpdesk page UI?\n"
+            "Candidate: Sorry?\n"
+            "Interviewer: How would you redesign the campus helpdesk page interface?\n"
+            "Candidate: I don't know."
+        )
+
+        history = parse_video_qa_history(transcript, questions)
+
+        self.assertEqual(len(history), 2)
+        self.assertEqual(
+            [item["question_number"] for item in history],
+            [1, 2],
+        )
+        self.assertEqual(
+            history[1]["question"],
+            "How would you redesign the campus helpdesk page UI?",
+        )
+        self.assertEqual(history[1]["answer"], "I don't know.")
+        self.assertEqual(questions[1]["question_text"], history[1]["question"])
+
+    def test_clarification_only_responses_leave_repeated_question_unanswered(self):
+        questions = [
+            {"question_id": f"Q{number}", "question_text": f"Planned {number}?"}
+            for number in range(1, TOTAL_QUESTIONS + 1)
+        ]
+        transcript = (
+            "Interviewer: Tell me about your first project?\n"
+            "Candidate: I built a reporting tool.\n"
+            "Interviewer: How would you redesign the campus helpdesk page UI?\n"
+            "Candidate: I didn't hear you.\n"
+            "Interviewer: How would you redesign the campus helpdesk page UI?\n"
+            "Candidate: Can you repeat?"
+        )
+
+        history = parse_video_qa_history(transcript, questions)
+
+        self.assertEqual(len(history), 2)
+        self.assertEqual(history[-1]["question_number"], 2)
+        self.assertEqual(history[-1]["answer"], "")
+        for clarification in (
+            "Sorry?",
+            "Pardon?",
+            "Can you repeat?",
+            "Come again?",
+            "I didn't hear you",
+        ):
+            self.assertTrue(is_filler_turn(clarification))
+
+    def test_repeated_question_appends_later_answer_to_partial_answer(self):
+        questions = [
+            {"question_id": f"Q{number}", "question_text": f"Planned {number}?"}
+            for number in range(1, TOTAL_QUESTIONS + 1)
+        ]
+        transcript = (
+            "Interviewer: Tell me about your first project?\n"
+            "Candidate: I built a reporting tool.\n"
+            "Interviewer: How would you redesign the campus helpdesk page UI?\n"
+            "Candidate: I'd make navigation clearer.\n"
+            "Interviewer: How would you redesign the campus helpdesk page UI?\n"
+            "Candidate: I'd also simplify the categories."
+        )
+
+        history = parse_video_qa_history(transcript, questions)
+
+        self.assertEqual(len(history), 2)
+        self.assertEqual(
+            history[-1]["answer"],
+            "I'd make navigation clearer. I'd also simplify the categories.",
+        )
 
     def test_combined_transcript_labels_video_and_text_responses(self):
         combined = combined_interview_transcript(

@@ -1,5 +1,6 @@
 import json
 import re
+from difflib import SequenceMatcher
 
 from utils import INTERVIEWER_NAME, groq_json, string_list, text_value
 
@@ -56,6 +57,21 @@ _FILLER_TURNS = {
     "perfect",
     "understood",
 }
+_CLARIFICATION_TURNS = {
+    "sorry",
+    "pardon",
+    "excuse me",
+    "can you repeat",
+    "could you repeat",
+    "please repeat",
+    "come again",
+    "i didnt hear you",
+    "i did not hear you",
+    "i didnt hear",
+    "i did not hear",
+    "i didnt catch that",
+    "i did not catch that",
+}
 
 
 def _video_transcript_turns(transcript):
@@ -94,7 +110,7 @@ def is_filler_turn(text):
     normalized = _normalized_turn(text)
     if not normalized:
         return True
-    if normalized in _FILLER_TURNS:
+    if normalized in _FILLER_TURNS or is_clarification_turn(text):
         return True
     if re.match(r"^(?:hello|hi|hey|good morning|good afternoon|good evening)\b", normalized):
         return True
@@ -113,6 +129,49 @@ def is_filler_turn(text):
             r"(?:the )?(?:next question|next)",
             normalized,
         )
+    )
+
+
+def is_clarification_turn(text):
+    normalized = _normalized_turn(text)
+    if normalized in _CLARIFICATION_TURNS:
+        return True
+    if re.fullmatch(
+        r"(?:(?:sorry|pardon|excuse me) )?"
+        r"(?:can|could|would) you (?:repeat(?: that| the question)?|say that again)",
+        normalized,
+    ):
+        return True
+    return bool(
+        re.fullmatch(
+            r"i (?:didnt|did not) (?:hear|catch)(?: that| you)?",
+            normalized,
+        )
+    )
+
+
+def _normalize_video_question(question):
+    normalized = re.sub(r"[^\w\s]", "", question.casefold())
+    return " ".join(normalized.split())
+
+
+def _is_repeated_video_question(
+    question,
+    previous_question,
+    clarification_requested,
+):
+    normalized_question = _normalize_video_question(question)
+    normalized_previous = _normalize_video_question(previous_question)
+    if not normalized_question or not normalized_previous:
+        return False
+    if normalized_question == normalized_previous:
+        return True
+    return clarification_requested and (
+        SequenceMatcher(
+            None,
+            normalized_question,
+            normalized_previous,
+        ).ratio() >= 0.80
     )
 
 
@@ -151,20 +210,33 @@ def _extract_video_question(candidate):
 def parse_video_qa_history(transcript, questions):
     history = []
     active_entry = None
+    clarification_requested = False
 
     for speaker, turn in _video_transcript_turns(transcript):
         if speaker == "candidate":
+            if is_clarification_turn(turn):
+                clarification_requested = True
+                continue
             if active_entry and turn and not is_filler_turn(turn):
                 previous_answer = active_entry["answer"]
                 active_entry["answer"] = " ".join(
                     part for part in (previous_answer, turn) if part
                 )
+                clarification_requested = False
             continue
 
         for candidate in _video_question_candidates(turn):
             captured_question = _extract_video_question(candidate)
             if not captured_question:
                 continue
+            if history and _is_repeated_video_question(
+                captured_question,
+                history[-1]["question"],
+                clarification_requested,
+            ):
+                active_entry = history[-1]
+                clarification_requested = False
+                break
             if len(history) >= min(TOTAL_QUESTIONS, len(questions)):
                 active_entry = None
                 break
@@ -180,6 +252,7 @@ def parse_video_qa_history(transcript, questions):
                 "source": "video",
             }
             history.append(active_entry)
+            clarification_requested = False
             break
 
     return history
