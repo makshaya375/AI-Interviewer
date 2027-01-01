@@ -181,13 +181,21 @@ class AvatarLifecycleTests(unittest.TestCase):
             prompt,
         )
         self.assertIn("Do not start a new planned question at or after 2:15", prompt)
+        self.assertIn(
+            "Right before you end or wrap up the live video call for any reason",
+            prompt,
+        )
         self.assertLess(
             prompt.index("Question 1: Describe your approach."),
             prompt.index("Question 2: How would you improve the solution?"),
         )
 
     def test_failed_live_start_releases_slot_and_reports_unavailable(self):
-        state = {"avatar_fallback": False, "video_wrapup_sent": True}
+        state = {
+            "avatar_fallback": False,
+            "video_wrapup_sent": True,
+            "user_ended_video_manually": True,
+        }
         with patch.object(avatar.st, "session_state", state), patch(
             "avatar.claim_live_slot", return_value=True
         ), patch("avatar.create_video_agent", return_value=(None, "unavailable")), patch(
@@ -204,6 +212,7 @@ class AvatarLifecycleTests(unittest.TestCase):
         self.assertIsNone(session)
         self.assertEqual(reason, "unavailable")
         self.assertFalse(state["video_wrapup_sent"])
+        self.assertFalse(state["user_ended_video_manually"])
         release.assert_called_once_with(state["visitor_id"])
 
     def test_busy_slot_returns_busy_without_creating_an_agent(self):

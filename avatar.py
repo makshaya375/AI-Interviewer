@@ -164,7 +164,10 @@ def create_video_agent(api_key, name, role, resume_summary, questions):
             "seconds. At 2 minutes 15 seconds (135 seconds) after the live "
             "conversation begins, say exactly: \"Let's continue with the text "
             "interview.\" Do not start a new planned question at or after 2:15; "
-            "wrap up briefly and let the interview continue in text. "
+            "wrap up briefly and let the interview continue in text. Right before "
+            "you end or wrap up the live video call for any reason, including an "
+            "earlier timeout or connection ending, say that handoff line exactly "
+            "once if the conversation is still active. "
             f"Candidate: {name}. Role: {role}. Resume: "
             f"{json.dumps(resume_summary, ensure_ascii=False)}\nQuestions:\n{plan}"
         )
@@ -217,6 +220,11 @@ def create_video_agent(api_key, name, role, resume_summary, questions):
 
 def begin_interview_avatar(api_key, name, role, resume_summary, questions):
     st.session_state["video_wrapup_sent"] = False
+    st.session_state["user_ended_video_manually"] = False
+    st.session_state["video_auto_handoff_processed"] = False
+    st.session_state["video_handoff_notice_pending"] = False
+    st.session_state["video_handoff_speech_pending"] = False
+    st.session_state["video_wrapup_error"] = ""
     visitor_id = st.session_state.setdefault("visitor_id", str(uuid.uuid4()))
     st.session_state.setdefault("interview_start", time.time())
 

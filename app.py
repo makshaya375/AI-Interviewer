@@ -48,6 +48,7 @@ from utils import (
 SCORECARD_PREVIEW_SVG = (
     Path(__file__).resolve().parent / "assets" / "scorecard-preview.svg"
 ).read_text(encoding="utf-8")
+VIDEO_HANDOFF_LINE = "Let's continue with the text interview."
 
 
 st.set_page_config(
@@ -67,6 +68,10 @@ for key, default in (
     ("video_conversation_id", ""),
     ("video_wrapup_sent", False),
     ("video_wrapup_error", ""),
+    ("user_ended_video_manually", False),
+    ("video_auto_handoff_processed", False),
+    ("video_handoff_notice_pending", False),
+    ("video_handoff_speech_pending", False),
 ):
     st.session_state.setdefault(key, default)
 
@@ -154,9 +159,48 @@ def _announce_text_restart():
     )
 
 
+def _announce_automatic_video_handoff(session_status):
+    if (
+        st.session_state.user_ended_video_manually
+        or st.session_state.video_auto_handoff_processed
+    ):
+        return
+
+    st.session_state.video_auto_handoff_processed = True
+    st.session_state.video_handoff_notice_pending = True
+
+    transcript = st.session_state.video_transcript.casefold().replace("’", "'")
+    line_was_spoken = VIDEO_HANDOFF_LINE.casefold().rstrip(".") in transcript
+    live_cue_sent = (
+        st.session_state.video_wrapup_sent
+        and not st.session_state.video_wrapup_error
+    )
+    if (
+        session_status not in ("completed", "transcript_pending")
+        and not live_cue_sent
+        and not line_was_spoken
+    ):
+        try:
+            live_cue_sent = send_video_wrapup_once(
+                _get_beyond_presence_api_key(),
+                st.session_state.video_conversation_id,
+            )
+            if live_cue_sent:
+                st.session_state.video_wrapup_error = ""
+        except RuntimeError as exc:
+            st.session_state.video_wrapup_error = str(exc)
+
+    st.session_state.video_handoff_speech_pending = not (
+        line_was_spoken or live_cue_sent
+    )
+
+
 def _continue_in_text_after_video(fallback=True, video_was_started=True):
+    session_status = "not_started"
     if video_was_started:
-        _refresh_video_transcript()
+        session_status = _refresh_video_transcript()
+        if not st.session_state.user_ended_video_manually:
+            _announce_automatic_video_handoff(session_status)
     switch_to_text_fallback(
         fallback=fallback,
         resumed_from_video=video_was_started,
@@ -226,10 +270,14 @@ def _refresh_video_transcript():
 def _check_video_deadline():
     avatar_start = st.session_state.avatar_start
     if (
-        avatar_start is not None
-        and time.time() - avatar_start >= AVATAR_MAX_SECONDS
+        avatar_start is None
+        or time.time() - avatar_start < AVATAR_MAX_SECONDS
     ):
-        _refresh_video_transcript()
+        return False
+
+    session_status = _refresh_video_transcript()
+    if not st.session_state.user_ended_video_manually:
+        _announce_automatic_video_handoff(session_status)
     return check_avatar_timer_and_release()
 
 
@@ -1613,6 +1661,10 @@ elif st.session_state.stage == "mode":
                 st.session_state.video_conversation_id = ""
                 st.session_state.video_wrapup_sent = False
                 st.session_state.video_wrapup_error = ""
+                st.session_state.user_ended_video_manually = False
+                st.session_state.video_auto_handoff_processed = False
+                st.session_state.video_handoff_notice_pending = False
+                st.session_state.video_handoff_speech_pending = False
                 st.session_state.video_finished = False
                 st.session_state.avatar_start_status = ""
                 st.session_state.interview_deadline_reached = False
@@ -1730,11 +1782,32 @@ elif st.session_state.stage == "interview":
                 scrolling=False,
             )
             if st.button("End live video and continue in text"):
+                st.session_state.user_ended_video_manually = True
                 _continue_in_text_after_video()
                 st.rerun()
     else:
         question_index = st.session_state.question_index
         questions = st.session_state.questions
+        if st.session_state.video_handoff_notice_pending:
+            st.info(f"Nicola: “{VIDEO_HANDOFF_LINE}”")
+            st.session_state.video_handoff_notice_pending = False
+        if st.session_state.video_handoff_speech_pending:
+            st.components.v1.html(
+                """
+                <script>
+                if ("speechSynthesis" in window &&
+                    "SpeechSynthesisUtterance" in window) {
+                    const utterance = new SpeechSynthesisUtterance(
+                        "Let's continue with the text interview."
+                    );
+                    utterance.rate = 0.95;
+                    window.speechSynthesis.speak(utterance);
+                }
+                </script>
+                """,
+                height=1,
+            )
+            st.session_state.video_handoff_speech_pending = False
         st.subheader("Your text interview")
         st.image(INTERVIEWER_AVATAR, width=80)
         if st.session_state.avatar_fallback:
