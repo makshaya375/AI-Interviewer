@@ -30,7 +30,7 @@ from auth import (
 from interview import (
     evaluate_interview,
     generate_questions,
-    is_filler_turn,
+    is_candidate_backchannel,
     parse_video_qa_history,
 )
 from report import show_results_page
@@ -1763,10 +1763,11 @@ elif st.session_state.stage == "interview":
                     st.error(
                         "Please write an answer. You can also choose to finish early."
                     )
-                elif is_filler_turn(answer):
+                elif is_candidate_backchannel(answer):
                     st.error(
-                        "Please enter an interview answer rather than a transition "
-                        "phrase. You can also choose to finish early."
+                        "Please provide a complete interview answer. Short "
+                        "acknowledgements and transition phrases do not count as "
+                        "answers. You can also choose to finish early."
                     )
                 else:
                     question = questions[question_index]

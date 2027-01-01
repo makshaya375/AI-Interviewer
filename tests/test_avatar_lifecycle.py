@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import patch
 
 import avatar
+from interview import parse_video_qa_history
 
 
 class FakeResponse:
@@ -265,6 +266,33 @@ class AvatarLifecycleTests(unittest.TestCase):
 
         self.assertEqual(state["question_index"], 2)
         self.assertEqual(state["video_resume_question_index"], 2)
+        self.assertEqual(state["interview_start"], 50.0)
+
+    def test_grouped_video_turns_resume_at_the_next_unique_question(self):
+        questions = [
+            {"question_id": f"Q{number}", "question_text": f"Planned {number}?"}
+            for number in range(1, 9)
+        ]
+        transcript = (
+            "Interviewer: Tell me about the Smart Event Registration Mailer?\n"
+            "Candidate: I built an email reminder tool.\n"
+            "Interviewer: How would you redesign the campus helpdesk UI?\n"
+            "Candidate: Sorry?\n"
+            "Interviewer: How would you redesign the campus helpdesk interface?\n"
+            "Candidate: I don't know."
+        )
+        history = parse_video_qa_history(transcript, questions)
+        state = {
+            "questions": questions,
+            "video_qa_history": history,
+            "interview_start": 50.0,
+        }
+
+        with patch.object(avatar.st, "session_state", state):
+            avatar.switch_to_text_fallback(resumed_from_video=True)
+
+        self.assertEqual(len(history), 2)
+        self.assertEqual(state["question_index"], 2)
         self.assertEqual(state["interview_start"], 50.0)
 
     def test_text_resume_repeats_the_unanswered_video_question(self):

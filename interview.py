@@ -72,6 +72,45 @@ _CLARIFICATION_TURNS = {
     "i didnt catch that",
     "i did not catch that",
 }
+_BACKCHANNEL_WORDS = {
+    "and",
+    "hmm",
+    "huh",
+    "mm",
+    "okay",
+    "ok",
+    "right",
+    "so",
+    "uh",
+    "uhh",
+    "um",
+    "yeah",
+    "yep",
+    "yes",
+    "yup",
+}
+_SHORT_FINAL_ANSWERS = {
+    "i dont know",
+    "i do not know",
+    "sorry i dont know",
+    "sorry i do not know",
+    "no",
+    "no idea",
+    "not sure",
+    "i am not sure",
+}
+_QUESTION_TOPIC_STOP_WORDS = {
+    "a", "about", "after", "an", "and", "are", "as", "at", "be", "because",
+    "but", "by", "can", "could", "did", "do", "does", "for", "from", "get",
+    "give", "had", "has", "have", "how", "i", "if", "in", "into", "is", "it",
+    "its", "me", "my", "of", "on", "or", "our", "please", "should", "so",
+    "tell", "that", "the", "their", "them", "then", "there", "these", "they",
+    "this", "those", "to", "up", "us", "was", "we", "were", "what", "when",
+    "where", "which", "who", "why", "will", "with", "would", "you", "your",
+    "walk", "through", "explain", "describe", "share", "like", "want", "used",
+    "use", "using", "project", "projects", "question", "questions", "interview",
+    "database", "powered", "focusing", "focus",
+}
 
 
 def _video_transcript_turns(transcript):
@@ -150,15 +189,40 @@ def is_clarification_turn(text):
     )
 
 
+def is_candidate_backchannel(text):
+    normalized = _normalized_turn(text)
+    if normalized in _SHORT_FINAL_ANSWERS:
+        return False
+    if is_filler_turn(text):
+        return True
+    words = [
+        word
+        for word in re.findall(r"[a-z0-9]+", normalized)
+        if word not in _BACKCHANNEL_WORDS
+    ]
+    return len(words) < 3
+
+
 def _normalize_video_question(question):
     normalized = re.sub(r"[^\w\s]", "", question.casefold())
     return " ".join(normalized.split())
 
 
+def _video_question_topic_tokens(question):
+    return {
+        word
+        for word in re.findall(r"[a-z0-9]+", _normalize_video_question(question))
+        if len(word) > 1 and word not in _QUESTION_TOPIC_STOP_WORDS
+    }
+
+
 def _is_repeated_video_question(
     question,
     previous_question,
+    previous_answer,
+    previous_topic_terms,
     clarification_requested,
+    continuation_pending,
 ):
     normalized_question = _normalize_video_question(question)
     normalized_previous = _normalize_video_question(previous_question)
@@ -166,13 +230,21 @@ def _is_repeated_video_question(
         return False
     if normalized_question == normalized_previous:
         return True
-    return clarification_requested and (
-        SequenceMatcher(
-            None,
-            normalized_question,
-            normalized_previous,
-        ).ratio() >= 0.80
+    if clarification_requested and SequenceMatcher(
+        None,
+        normalized_question,
+        normalized_previous,
+    ).ratio() >= 0.80:
+        return True
+    shared_topics = (
+        _video_question_topic_tokens(question) & previous_topic_terms
     )
+    same_question_context = (
+        clarification_requested
+        or continuation_pending
+        or not previous_answer.strip()
+    )
+    return bool(shared_topics) and same_question_context
 
 
 def _video_question_candidates(turn):
@@ -193,7 +265,7 @@ def _extract_video_question(candidate):
         if labeled_question
         else candidate.strip()
     )
-    if not question or is_filler_turn(question):
+    if not question or is_candidate_backchannel(question):
         return ""
     if labeled_question or "?" in question:
         return question
@@ -211,18 +283,26 @@ def parse_video_qa_history(transcript, questions):
     history = []
     active_entry = None
     clarification_requested = False
+    continuation_pending = False
+    active_topic_terms = set()
 
     for speaker, turn in _video_transcript_turns(transcript):
         if speaker == "candidate":
             if is_clarification_turn(turn):
-                clarification_requested = True
+                if active_entry:
+                    clarification_requested = True
+                    continuation_pending = True
                 continue
-            if active_entry and turn and not is_filler_turn(turn):
+            if active_entry and turn and is_candidate_backchannel(turn):
+                continuation_pending = True
+                continue
+            if active_entry and turn:
                 previous_answer = active_entry["answer"]
                 active_entry["answer"] = " ".join(
                     part for part in (previous_answer, turn) if part
                 )
                 clarification_requested = False
+                continuation_pending = False
             continue
 
         for candidate in _video_question_candidates(turn):
@@ -232,10 +312,17 @@ def parse_video_qa_history(transcript, questions):
             if history and _is_repeated_video_question(
                 captured_question,
                 history[-1]["question"],
+                history[-1]["answer"],
+                active_topic_terms,
                 clarification_requested,
+                continuation_pending,
             ):
                 active_entry = history[-1]
+                active_topic_terms.update(
+                    _video_question_topic_tokens(captured_question)
+                )
                 clarification_requested = False
+                continuation_pending = False
                 break
             if len(history) >= min(TOTAL_QUESTIONS, len(questions)):
                 active_entry = None
@@ -252,7 +339,9 @@ def parse_video_qa_history(transcript, questions):
                 "source": "video",
             }
             history.append(active_entry)
+            active_topic_terms = _video_question_topic_tokens(captured_question)
             clarification_requested = False
+            continuation_pending = False
             break
 
     return history

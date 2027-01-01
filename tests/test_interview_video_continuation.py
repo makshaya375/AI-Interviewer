@@ -8,6 +8,7 @@ from interview import (
     evaluate_interview,
     find_last_video_question,
     generate_questions,
+    is_candidate_backchannel,
     is_filler_turn,
     normalize_evaluation,
     parse_video_qa_history,
@@ -93,7 +94,7 @@ class VideoContinuationTests(unittest.TestCase):
             "Interviewer: Hello, can we start the interview?\n"
             "Candidate: Yes, let's continue.\n"
             "Interviewer: Which database powered Project One?\n"
-            "Candidate: PostgreSQL.\n"
+            "Candidate: I used PostgreSQL.\n"
             "Interviewer: Let's continue with the text interview.\n"
             "Interviewer: Move to next question.\n"
             "Interviewer: Which database powered Project Two?\n"
@@ -106,7 +107,7 @@ class VideoContinuationTests(unittest.TestCase):
             [item["question_number"] for item in history],
             [1, 2],
         )
-        self.assertEqual(history[0]["answer"], "PostgreSQL.")
+        self.assertEqual(history[0]["answer"], "I used PostgreSQL.")
         self.assertEqual(history[1]["answer"], "")
         self.assertEqual(
             [item["question_text"] for item in questions[:2]],
@@ -122,6 +123,81 @@ class VideoContinuationTests(unittest.TestCase):
         self.assertTrue(is_filler_turn("Move to next question."))
         self.assertTrue(is_filler_turn("Let's continue with the text interview."))
         self.assertFalse(is_filler_turn("I didn't understand."))
+
+    def test_backchannels_do_not_close_a_question_or_become_answers(self):
+        for turn in (
+            "Uh-huh",
+            "Mm-hmm",
+            "Yeah",
+            "Okay",
+            "And",
+            "So",
+            "Um",
+            "Uh",
+        ):
+            self.assertTrue(is_candidate_backchannel(turn), turn)
+        self.assertFalse(is_candidate_backchannel("I don't know"))
+        self.assertFalse(is_candidate_backchannel("Sorry, I don't know"))
+        self.assertFalse(is_candidate_backchannel("I use Streamlit for deployment."))
+
+    def test_topic_rephrases_and_backchannels_form_one_video_question(self):
+        questions = [
+            {"question_id": f"Q{number}", "question_text": f"Planned {number}?"}
+            for number in range(1, TOTAL_QUESTIONS + 1)
+        ]
+        transcript = (
+            "Interviewer: Can you walk me through the Smart Event Registration "
+            "Mailer project, focusing on how you used Streamlit and Groq API to "
+            "automate email drafts?\n"
+            "Candidate: Uh-huh.\n"
+            "Interviewer: Would you like to tell me about how you used Streamlit\n"
+            "Candidate: And\n"
+            "Interviewer: Would you like to explain how you used Streamlit and "
+            "the Groq API for your mailer project?\n"
+            "Candidate: I use Streamlight for deploy my project and API to store "
+            "my CSV file.\n"
+            "Interviewer: Could you tell me about the UI design and ECE features "
+            "of the campus helpdesk page?\n"
+            "Candidate: Sorry. I don't know."
+        )
+
+        history = parse_video_qa_history(transcript, questions)
+
+        self.assertEqual(
+            [item["question_number"] for item in history],
+            [1, 2],
+        )
+        self.assertEqual(
+            history[0]["answer"],
+            "I use Streamlight for deploy my project and API to store my CSV file.",
+        )
+        self.assertEqual(history[1]["answer"], "Sorry. I don't know.")
+        self.assertEqual(questions[1]["question_text"], history[1]["question"])
+
+    def test_shared_project_terms_do_not_merge_distinct_answered_questions(self):
+        questions = [
+            {"question_id": f"Q{number}", "question_text": f"Planned {number}?"}
+            for number in range(1, TOTAL_QUESTIONS + 1)
+        ]
+        transcript = (
+            "Interviewer: How did you use Streamlit and Groq API to automate "
+            "email drafts?\n"
+            "Candidate: I used both to generate email drafts.\n"
+            "Interviewer: How did you test Streamlit and Groq API for failures?\n"
+            "Candidate: I tested each integration with invalid inputs."
+        )
+
+        history = parse_video_qa_history(transcript, questions)
+
+        self.assertEqual(
+            [item["question_number"] for item in history],
+            [1, 2],
+        )
+        self.assertEqual(history[0]["answer"], "I used both to generate email drafts.")
+        self.assertEqual(
+            history[1]["question"],
+            "How did you test Streamlit and Groq API for failures?",
+        )
 
     def test_repeated_video_question_merges_clarification_and_real_answer(self):
         questions = [
