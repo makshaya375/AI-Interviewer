@@ -17,6 +17,7 @@ from avatar import (
     end_interview_cleanup,
     get_video_transcript,
     has_interview_expired,
+    send_video_wrapup_once,
     switch_to_text_fallback,
 )
 from auth import (
@@ -63,6 +64,9 @@ for key, default in (
     ("video_resume_pending", False),
     ("video_resume_question_index", 0),
     ("video_qa_history", []),
+    ("video_conversation_id", ""),
+    ("video_wrapup_sent", False),
+    ("video_wrapup_error", ""),
 ):
     st.session_state.setdefault(key, default)
 
@@ -194,6 +198,8 @@ def _refresh_video_transcript():
         return "unavailable"
 
     transcript = session["transcript"].strip()
+    if session.get("conversation_id"):
+        st.session_state.video_conversation_id = session["conversation_id"]
     if transcript:
         st.session_state.video_transcript = transcript
         history = parse_video_qa_history(
@@ -1382,14 +1388,31 @@ def render_interview_timer():
 def monitor_video_wrapup_cue():
     avatar_start = st.session_state.avatar_start
     if (
-        st.session_state.stage == "interview"
-        and st.session_state.mode == "Video Interview"
-        and avatar_start is not None
-        and VIDEO_WRAPUP_SECONDS <= time.time() - avatar_start < AVATAR_MAX_SECONDS
+        st.session_state.stage != "interview"
+        or st.session_state.mode != "Video Interview"
+        or avatar_start is None
     ):
-        st.info(
-            "At 2:15, Nicola will say: “Let's continue with the text interview.”"
-        )
+        return
+
+    elapsed = time.time() - avatar_start
+    if elapsed < VIDEO_WRAPUP_SECONDS or elapsed >= AVATAR_MAX_SECONDS:
+        return
+
+    if not st.session_state.video_wrapup_sent:
+        try:
+            send_video_wrapup_once(
+                _get_beyond_presence_api_key(),
+                st.session_state.video_conversation_id,
+            )
+            st.session_state.video_wrapup_error = ""
+        except RuntimeError as exc:
+            st.session_state.video_wrapup_error = str(exc)
+
+    if st.session_state.video_wrapup_error:
+        st.caption("2:15 handoff: “Let's continue with the text interview.”")
+        st.warning(st.session_state.video_wrapup_error)
+    else:
+        st.caption("Nicola: “Let's continue with the text interview.”")
 
 
 @st.fragment(run_every="1s")
@@ -1587,6 +1610,9 @@ elif st.session_state.stage == "mode":
                 st.session_state.video_agent_id = ""
                 st.session_state.video_transcript = ""
                 st.session_state.video_qa_history = []
+                st.session_state.video_conversation_id = ""
+                st.session_state.video_wrapup_sent = False
+                st.session_state.video_wrapup_error = ""
                 st.session_state.video_finished = False
                 st.session_state.avatar_start_status = ""
                 st.session_state.interview_deadline_reached = False

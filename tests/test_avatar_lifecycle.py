@@ -168,13 +168,26 @@ class AvatarLifecycleTests(unittest.TestCase):
             create_agent.call_args.kwargs["json"]["system_prompt"],
         )
         prompt = create_agent.call_args.kwargs["json"]["system_prompt"]
+        self.assertEqual(
+            create_agent.call_args.kwargs["json"]["greeting"],
+            "Hello Candidate, nice to meet you. Let's continue with the interview on Role.",
+        )
+        self.assertIn(
+            "The configured opening greeting is already spoken once",
+            prompt,
+        )
+        self.assertIn(
+            "After any first brief candidate reply, immediately ask Question 1",
+            prompt,
+        )
+        self.assertIn("Do not start a new planned question at or after 2:15", prompt)
         self.assertLess(
             prompt.index("Question 1: Describe your approach."),
             prompt.index("Question 2: How would you improve the solution?"),
         )
 
     def test_failed_live_start_releases_slot_and_reports_unavailable(self):
-        state = {"avatar_fallback": False}
+        state = {"avatar_fallback": False, "video_wrapup_sent": True}
         with patch.object(avatar.st, "session_state", state), patch(
             "avatar.claim_live_slot", return_value=True
         ), patch("avatar.create_video_agent", return_value=(None, "unavailable")), patch(
@@ -190,6 +203,7 @@ class AvatarLifecycleTests(unittest.TestCase):
 
         self.assertIsNone(session)
         self.assertEqual(reason, "unavailable")
+        self.assertFalse(state["video_wrapup_sent"])
         release.assert_called_once_with(state["visitor_id"])
 
     def test_busy_slot_returns_busy_without_creating_an_agent(self):
@@ -354,8 +368,50 @@ class AvatarLifecycleTests(unittest.TestCase):
             result = avatar.get_video_transcript("key", "agent-id")
 
         self.assertEqual(result["status"], "ongoing")
+        self.assertEqual(result["conversation_id"], "conversation-id")
         self.assertIn("Interviewer: Tell me about your project?", result["transcript"])
         self.assertIn("Candidate: I built a dashboard.", result["transcript"])
+
+    def test_video_wrapup_context_is_sent_once_to_the_live_conversation(self):
+        state = {"video_wrapup_sent": False}
+        with patch.object(avatar.st, "session_state", state), patch(
+            "avatar.requests.post",
+            return_value=FakeResponse(202),
+        ) as send_context:
+            self.assertTrue(
+                avatar.send_video_wrapup_once("key", "conversation-id")
+            )
+            self.assertFalse(
+                avatar.send_video_wrapup_once("key", "conversation-id")
+            )
+
+        send_context.assert_called_once()
+        self.assertEqual(
+            send_context.call_args.args[0],
+            "https://api.bey.dev/v1/conversations/conversation-id/context",
+        )
+        self.assertEqual(
+            send_context.call_args.kwargs["json"]["respond"],
+            True,
+        )
+        self.assertIn(
+            "Let's continue with the text interview.",
+            send_context.call_args.kwargs["json"]["text"],
+        )
+
+    def test_video_wrapup_context_failure_is_reported_and_not_retried(self):
+        state = {"video_wrapup_sent": False}
+        with patch.object(avatar.st, "session_state", state), patch(
+            "avatar.requests.post",
+            return_value=FakeResponse(402),
+        ) as send_context:
+            with self.assertRaisesRegex(RuntimeError, "system instructions"):
+                avatar.send_video_wrapup_once("key", "conversation-id")
+            self.assertFalse(
+                avatar.send_video_wrapup_once("key", "conversation-id")
+            )
+
+        send_context.assert_called_once()
 
 
 if __name__ == "__main__":
